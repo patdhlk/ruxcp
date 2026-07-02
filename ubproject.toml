@@ -1,0 +1,123 @@
+"$schema" = "https://ubcode.useblocks.com/ubproject.schema.json"
+
+[project]
+name = "ruxcp"
+srcdir = "spec"
+
+[needs]
+id_required = true
+
+[[needs.types]]
+directive = "req"
+title = "Requirement"
+prefix = "REQ_"
+color = "#BFD8D2"
+style = "node"
+
+[[needs.types]]
+directive = "arch-decision"
+title = "Architecture Decision"
+prefix = "ADR_"
+color = "#A6C8E0"
+style = "node"
+
+[[needs.types]]
+directive = "term"
+title = "Glossary Term"
+prefix = "GLOSS_"
+color = "#D8D8D8"
+style = "node"
+
+[[needs.types]]
+directive = "issue"
+title = "Issue"
+prefix = "ISSUE_"
+color = "#E8C8A0"
+style = "node"
+
+[[needs.types]]
+directive = "feat"
+title = "Feature"
+prefix = "FEAT_"
+color = "#C8E0A6"
+style = "node"
+
+[[needs.types]]
+directive = "test"
+title = "Test"
+prefix = "TEST_"
+color = "#E0D8A6"
+style = "node"
+
+[[needs.types]]
+directive = "verdict"
+title = "Verdict"
+prefix = "VERDICT_"
+color = "#E0A6C8"
+style = "node"
+
+[needs.fields.kind]
+description = "Issue kind: bug | feature | improvement | chore | question"
+nullable = true
+schema = { type = "string", enum = ["bug", "feature", "improvement", "chore", "question"] }
+
+[needs.fields.github]
+description = "GitHub issue number this need is tracked by (github backend only)"
+nullable = true
+schema = { type = "string" }
+
+[needs.links.satisfies]
+incoming = "is satisfied by"
+outgoing = "satisfies"
+
+[needs.links.refines]
+incoming = "is refined by"
+outgoing = "refines"
+
+[needs.links.implements]
+incoming = "is implemented by"
+outgoing = "implements"
+
+[needs.links.verifies]
+incoming = "is verified by"
+outgoing = "verifies"
+
+[tool.patdhlk-skills]
+issue_backend = "sphinx-needs"
+spec_dir = "spec"
+builder = "sphinx-build"  # repo will be open sourced — flip to "ubc" once the OSS LICENSE lands and ubc's open-source detection kicks in (ADR_0006)
+issue_doc = "spec/issues/index.rst"
+# features_dir = "spec/features"                     # written by /to-prd on first use
+decisions_doc = "spec/architecture/index.rst"
+# terms_doc = "spec/glossary.rst"                    # written by /grill-with-docs on first use
+
+[tool.patdhlk-skills.roles]
+issue = "issue"
+feature = "feat"
+requirement = "req"
+decision = "arch-decision"
+term = "term"
+test = "test"
+verdict = "verdict"
+
+[tool.patdhlk-skills.gate]
+# All keys optional — absent keys mean pds built-in defaults (ADR_0014).
+# needs_json = "spec/_build/needs/needs.json"
+# sphinx_command = ["uv", "run", "sphinx-build"]
+# exempt_statuses = ["done", "wontfix"]
+
+[tool.patdhlk-skills.lint.required_sections]
+arch-decision = ["Context", "Decision", "Consequences"]
+
+[tool.patdhlk-skills.lint.nontrivial_body]
+issue = 200
+
+# Forward-looking — declared for future `pds` verbs; today's pds ignores these.
+# ADR_0016: rubric axes are DECLARED in config; their semantics live in the
+# review skills, not here.
+#
+# [tool.patdhlk-skills.rubrics.quality]
+# axes = ["clarity", "testability"]
+#
+# [tool.patdhlk-skills.verdicts]
+# require = { req = "quality" }

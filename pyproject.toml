@@ -1,0 +1,14 @@
+[project]
+name = "ruxcp"
+version = "0.1.0"
+description = "Spec toolchain for ruxcp — a Rust ASAM XCP implementation with virtualized memory"
+requires-python = ">=3.12"
+dependencies = [
+    "furo>=2025.12.19",
+    "sphinx>=9.1.0",
+    "sphinx-autobuild>=2025.8.25",
+    "sphinx-needs>=8,<9",
+]
+
+[tool.uv]
+package = false
