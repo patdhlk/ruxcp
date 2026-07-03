@@ -93,6 +93,33 @@ impl From<OutOfRange> for WriteError {
     }
 }
 
+/// Where a validated XCP write will land, resolved at command time:
+/// queued calibration writes bind to the segment and page they
+/// resolved to when the command was accepted (REQ_0006), so a page
+/// switch between acknowledgment and the vECU's sync point cannot
+/// redirect them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WriteTarget {
+    /// `(declared segment number, page index)`, or `None` for
+    /// memories without pages.
+    pub(crate) segment_page: Option<(u8, u8)>,
+}
+
+impl WriteTarget {
+    /// The target in a memory without pages (like [`StubMemory`]).
+    pub fn unpaged() -> Self {
+        Self { segment_page: None }
+    }
+
+    /// A target pinned to page index `page` of the segment declared
+    /// with number `segment`.
+    pub fn pinned(segment: u8, page: u8) -> Self {
+        Self {
+            segment_page: Some((segment, page)),
+        }
+    }
+}
+
 /// Read and write access to the slave's virtual address space, plus
 /// the calibration page operations of the PAG command group.
 ///
@@ -116,6 +143,40 @@ pub trait Memory {
     /// Writes `data` starting at virtual address `addr`. On any
     /// error the memory is left unchanged.
     fn write(&mut self, addr: u32, data: &[u8]) -> Result<(), WriteError>;
+
+    /// Resolves — without mutating anything — where a write of `len`
+    /// bytes at `addr` through the XCP-side view would land right
+    /// now. [`crate::Slave`] validates queued calibration writes with
+    /// this at command time (REQ_0006): a write that would fail still
+    /// gets its error response immediately, and a write that succeeds
+    /// is pinned to the returned target for the sync-point apply.
+    ///
+    /// The default probes the address range with a read and answers
+    /// [`WriteTarget::unpaged`]: correct for all-RAM memories like
+    /// [`StubMemory`]. Memories with pages and write protection (like
+    /// [`crate::SegmentedMemory`]) must override it to check the
+    /// targeted page's permission and pin it.
+    fn resolve_write(&self, addr: u32, len: usize) -> Result<WriteTarget, WriteError> {
+        let mut probe = vec![0u8; len];
+        self.read(addr, &mut probe)?;
+        Ok(WriteTarget::unpaged())
+    }
+
+    /// Writes `data` at `addr` into the page pinned by `target` (a
+    /// [`Self::resolve_write`] result), regardless of where the
+    /// XCP-access page selector points *now* — queued writes land on
+    /// the page the master targeted, not the page it later switched
+    /// to. The default ignores the target and delegates to
+    /// [`Self::write`]; memories with pages must override it.
+    fn write_pinned(
+        &mut self,
+        target: WriteTarget,
+        addr: u32,
+        data: &[u8],
+    ) -> Result<(), WriteError> {
+        let _ = target;
+        self.write(addr, data)
+    }
 
     /// Switches the active page of `accessor` in the segment with
     /// the declared number `segment` to `page` (SET_CAL_PAGE).

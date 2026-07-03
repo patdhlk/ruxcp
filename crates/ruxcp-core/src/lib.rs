@@ -10,7 +10,9 @@ mod segmented;
 mod slave;
 
 pub use daq::{DAQ_QUEUE_CAPACITY, Direction, EventChannel, UnknownEvent};
-pub use memory::{Accessor, Memory, OutOfRange, PageError, SegmentInfo, StubMemory, WriteError};
+pub use memory::{
+    Accessor, Memory, OutOfRange, PageError, SegmentInfo, StubMemory, WriteError, WriteTarget,
+};
 pub use segmented::{LayoutError, PageAccess, PageSpec, SegmentedMemory, SegmentedMemoryBuilder};
 pub use slave::Slave;
 

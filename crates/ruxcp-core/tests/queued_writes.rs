@@ -1,0 +1,158 @@
+//! Queued calibration writes (ISSUE_0006, REQ_0006): DOWNLOAD and
+//! MODIFY_BITS validate and acknowledge at command time but only
+//! mutate memory at a vECU-controlled sync point
+//! ([`Slave::apply_pending_writes`] or the top of
+//! [`Slave::trigger_event`]). The XCP side keeps read-your-writes:
+//! UPLOAD/SHORT_UPLOAD overlay the pending queue over the page
+//! buffer, while `ecu_read` sees only applied state.
+
+use ruxcp_core::{EventChannel, PageAccess, PageSpec, SegmentedMemory, Slave};
+
+const RES: &[u8] = &[0xFF];
+const ERR_OUT_OF_RANGE: &[u8] = &[0xFE, 0x22];
+const ERR_WRITE_PROTECTED: &[u8] = &[0xFE, 0x23];
+
+fn set_mta(addr: u32) -> Vec<u8> {
+    let a = addr.to_le_bytes();
+    vec![0xF6, 0x00, 0x00, 0x00, a[0], a[1], a[2], a[3]]
+}
+
+fn short_upload(n: u8, addr: u32) -> Vec<u8> {
+    let a = addr.to_le_bytes();
+    vec![0xF4, n, 0x00, 0x00, a[0], a[1], a[2], a[3]]
+}
+
+fn ecu4(s: &Slave<SegmentedMemory>, addr: u32) -> [u8; 4] {
+    let mut buf = [0u8; 4];
+    s.memory().ecu_read(addr, &mut buf).unwrap();
+    buf
+}
+
+/// A connected slave over one 8-byte RAM segment at 0x1000
+/// (initialized 0x10..0x17) with a declared step event.
+fn ram_slave() -> Slave<SegmentedMemory> {
+    let memory = SegmentedMemory::builder()
+        .segment(
+            0,
+            0x1000,
+            8,
+            vec![PageSpec::initialized(
+                PageAccess::ReadWrite,
+                (0x10..0x18).collect(),
+            )],
+        )
+        .build()
+        .unwrap();
+    let mut s = Slave::with_events(memory, vec![EventChannel::new(0, "step")]);
+    s.handle_command(&[0xFF, 0x00]);
+    s
+}
+
+// --- Verify criterion 1: mid-step invisibility, sync-point apply ----
+
+#[test]
+fn download_is_invisible_to_ecu_read_until_apply_pending_writes() {
+    let mut s = ram_slave();
+    s.handle_command(&set_mta(0x1000));
+    // A multi-byte DOWNLOAD, acknowledged per protocol...
+    let resp = s.handle_command(&[0xF0, 0x04, 0xA0, 0xA1, 0xA2, 0xA3]);
+    assert_eq!(resp.as_deref(), Some(RES));
+    // ...is invisible to the sim side within the step...
+    assert_eq!(ecu4(&s, 0x1000), [0x10, 0x11, 0x12, 0x13]);
+    // ...and fully visible after the sync point.
+    assert_eq!(s.apply_pending_writes(), 1);
+    assert_eq!(ecu4(&s, 0x1000), [0xA0, 0xA1, 0xA2, 0xA3]);
+    // The queue drained: a second apply has nothing to do.
+    assert_eq!(s.apply_pending_writes(), 0);
+}
+
+#[test]
+fn pending_writes_apply_in_fifo_order() {
+    let mut s = ram_slave();
+    s.handle_command(&set_mta(0x1000));
+    s.handle_command(&[0xF0, 0x02, 0xA0, 0xA1]);
+    // Overwrite the second byte again before the sync point: the
+    // later write must win after the drain.
+    s.handle_command(&set_mta(0x1001));
+    s.handle_command(&[0xF0, 0x01, 0xBB]);
+    assert_eq!(ecu4(&s, 0x1000), [0x10, 0x11, 0x12, 0x13]);
+    assert_eq!(s.apply_pending_writes(), 2);
+    assert_eq!(ecu4(&s, 0x1000), [0xA0, 0xBB, 0x12, 0x13]);
+}
+
+#[test]
+fn trigger_event_applies_pending_writes_before_sampling() {
+    let mut s = ram_slave();
+    s.handle_command(&set_mta(0x1002));
+    s.handle_command(&[0xF0, 0x02, 0xCC, 0xDD]);
+    assert_eq!(ecu4(&s, 0x1000), [0x10, 0x11, 0x12, 0x13]);
+    // The next step boundary is a sync point for free.
+    s.trigger_event(0, 1_000).unwrap();
+    assert_eq!(ecu4(&s, 0x1000), [0x10, 0x11, 0xCC, 0xDD]);
+}
+
+// --- Read-your-writes on the XCP side --------------------------------
+
+#[test]
+fn upload_reads_back_pending_writes_before_the_sync_point() {
+    let mut s = ram_slave();
+    s.handle_command(&set_mta(0x1000));
+    s.handle_command(&[0xF0, 0x04, 0xA0, 0xA1, 0xA2, 0xA3]);
+    // The master verifies its write immediately: UPLOAD serves the
+    // pending bytes even though the page still holds the old ones.
+    let resp = s.handle_command(&short_upload(4, 0x1000));
+    assert_eq!(resp.as_deref(), Some(&[0xFF, 0xA0, 0xA1, 0xA2, 0xA3][..]));
+    // The sim side still sees the applied state only.
+    assert_eq!(ecu4(&s, 0x1000), [0x10, 0x11, 0x12, 0x13]);
+}
+
+#[test]
+fn upload_overlays_partially_overlapping_pending_writes() {
+    let mut s = ram_slave();
+    // Two pending writes overlapping the read range at its edges.
+    s.handle_command(&set_mta(0x1001));
+    s.handle_command(&[0xF0, 0x02, 0xA1, 0xA2]);
+    s.handle_command(&set_mta(0x1002));
+    s.handle_command(&[0xF0, 0x01, 0xB2]);
+    // UPLOAD of 0x1000..0x1004: byte 0 applied state, byte 1 from the
+    // first pending write, byte 2 from the second (later wins).
+    let resp = s.handle_command(&short_upload(4, 0x1000));
+    assert_eq!(resp.as_deref(), Some(&[0xFF, 0x10, 0xA1, 0xB2, 0x13][..]));
+}
+
+// --- Failing writes still ERR at command time ------------------------
+
+#[test]
+fn download_to_a_rom_page_errs_at_command_time_and_queues_nothing() {
+    let memory = SegmentedMemory::builder()
+        .segment(
+            0,
+            0x1000,
+            4,
+            vec![PageSpec::initialized(
+                PageAccess::ReadOnly,
+                vec![0xCA, 0xFE, 0xBA, 0xBE],
+            )],
+        )
+        .build()
+        .unwrap();
+    let mut s = Slave::new(memory);
+    s.handle_command(&[0xFF, 0x00]);
+    s.handle_command(&set_mta(0x1000));
+    let resp = s.handle_command(&[0xF0, 0x02, 0x00, 0x00]);
+    assert_eq!(resp.as_deref(), Some(ERR_WRITE_PROTECTED));
+    // Nothing was queued for the sync point to apply.
+    assert_eq!(s.apply_pending_writes(), 0);
+    let mut buf = [0u8; 4];
+    s.memory().ecu_read(0x1000, &mut buf).unwrap();
+    assert_eq!(buf, [0xCA, 0xFE, 0xBA, 0xBE]);
+}
+
+#[test]
+fn download_out_of_range_errs_at_command_time_and_queues_nothing() {
+    let mut s = ram_slave();
+    s.handle_command(&set_mta(0x1006));
+    let resp = s.handle_command(&[0xF0, 0x04, 1, 2, 3, 4]);
+    assert_eq!(resp.as_deref(), Some(ERR_OUT_OF_RANGE));
+    assert_eq!(s.apply_pending_writes(), 0);
+}

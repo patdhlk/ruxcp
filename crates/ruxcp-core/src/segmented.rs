@@ -8,7 +8,9 @@
 //! XCP selector (the [`Memory`] impl), the vECU binding through the
 //! ECU selector ([`SegmentedMemory::ecu_read`]).
 
-use crate::memory::{Accessor, Memory, OutOfRange, PageError, SegmentInfo, WriteError};
+use crate::memory::{
+    Accessor, Memory, OutOfRange, PageError, SegmentInfo, WriteError, WriteTarget,
+};
 
 /// Access permission of one calibration page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -219,6 +221,37 @@ impl Memory for SegmentedMemory {
     fn write(&mut self, addr: u32, data: &[u8]) -> Result<(), WriteError> {
         let (i, offset) = self.resolve(addr, data.len())?;
         let page = self.segments[i].active_page_mut(Accessor::Xcp);
+        if page.access == PageAccess::ReadOnly {
+            return Err(WriteError::WriteProtected);
+        }
+        page.data[offset..offset + data.len()].copy_from_slice(data);
+        Ok(())
+    }
+
+    fn resolve_write(&self, addr: u32, len: usize) -> Result<WriteTarget, WriteError> {
+        let (i, _) = self.resolve(addr, len)?;
+        let seg = &self.segments[i];
+        if seg.active_page(Accessor::Xcp).access == PageAccess::ReadOnly {
+            return Err(WriteError::WriteProtected);
+        }
+        // Selectors are only ever set from u8 page numbers.
+        Ok(WriteTarget::pinned(seg.number, seg.xcp_page as u8))
+    }
+
+    fn write_pinned(
+        &mut self,
+        target: WriteTarget,
+        addr: u32,
+        data: &[u8],
+    ) -> Result<(), WriteError> {
+        let Some((_, page)) = target.segment_page else {
+            return self.write(addr, data);
+        };
+        let (i, offset) = self.resolve(addr, data.len())?;
+        let page = self.segments[i]
+            .pages
+            .get_mut(usize::from(page))
+            .ok_or(WriteError::OutOfRange)?;
         if page.access == PageAccess::ReadOnly {
             return Err(WriteError::WriteProtected);
         }

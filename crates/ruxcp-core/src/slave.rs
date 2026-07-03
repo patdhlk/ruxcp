@@ -1,5 +1,15 @@
 use crate::daq::{DaqEngine, DaqError, EventChannel, UnknownEvent};
-use crate::{Accessor, Memory, PID_ERR, PID_RES, PageError, WriteError, cmd, err};
+use crate::{
+    Accessor, Memory, OutOfRange, PID_ERR, PID_RES, PageError, WriteError, WriteTarget, cmd, err,
+};
+
+/// One validated XCP write awaiting the vECU's sync point (REQ_0006),
+/// pinned to the segment+page it resolved to at command time.
+struct PendingWrite {
+    addr: u32,
+    data: Vec<u8>,
+    target: WriteTarget,
+}
 
 /// SET_CAL_PAGE / GET_CAL_PAGE mode bit: the ECU-access selector.
 const MODE_ECU: u8 = 0x01;
@@ -38,6 +48,11 @@ pub struct Slave<M: Memory> {
     /// GET_DAQ_CLOCK reports this; 0 before any time arrived.
     sim_time: u32,
     daq: DaqEngine,
+    /// XCP writes validated and acknowledged but not yet applied:
+    /// they land — FIFO — at the next vECU sync point (REQ_0006,
+    /// ADR_0005). XCP-side reads overlay this queue for
+    /// read-your-writes; `ecu_read` never sees it.
+    pending: Vec<PendingWrite>,
 }
 
 impl<M: Memory> Slave<M> {
@@ -57,6 +72,7 @@ impl<M: Memory> Slave<M> {
             events,
             sim_time: 0,
             daq: DaqEngine::default(),
+            pending: Vec::new(),
         }
     }
 
@@ -75,9 +91,31 @@ impl<M: Memory> Slave<M> {
         if !self.events.iter().any(|e| e.id == event) {
             return Err(UnknownEvent(event));
         }
+        // A step boundary is a sync point (REQ_0006): queued XCP
+        // writes land before sampling, so every DTO of this event
+        // sees the fully calibrated state.
+        self.apply_pending_writes();
         self.sim_time = sim_time;
         self.daq.sample_event(event, sim_time, &self.memory);
         Ok(())
+    }
+
+    /// The vECU's sync point (REQ_0006): applies every queued XCP
+    /// calibration write to memory, in FIFO order, and returns how
+    /// many were applied. Atomic from the sim's perspective — callers
+    /// hold the slave (transports lock the whole `SharedSlave`
+    /// mutex), so no `ecu_read` can interleave with the drain.
+    /// [`Self::trigger_event`] calls this before sampling; vECUs
+    /// stepping without measurement call it at their step boundary.
+    pub fn apply_pending_writes(&mut self) -> usize {
+        let n = self.pending.len();
+        for w in self.pending.drain(..) {
+            // Validated at command time and pinned to its page; the
+            // segment layout and page permissions are immutable, so
+            // this cannot fail now.
+            let _ = self.memory.write_pinned(w.target, w.addr, &w.data);
+        }
+        n
     }
 
     /// Removes and returns the oldest queued DTO packet; the
@@ -601,6 +639,24 @@ impl<M: Memory> Slave<M> {
         vec![PID_RES, DAQ_EVENT_PROPERTIES, 0xFF, 0x00, 0x00, 0x00, 0x00]
     }
 
+    /// Reads through the XCP-side view **with read-your-writes**: the
+    /// page bytes first, then the pending queue overlaid in FIFO
+    /// order (later writes win), so a master that verifies its
+    /// DOWNLOAD with an UPLOAD sees the acknowledged bytes before the
+    /// vECU's sync point applied them.
+    fn xcp_read(&self, addr: u32, buf: &mut [u8]) -> Result<(), OutOfRange> {
+        self.memory.read(addr, buf)?;
+        for w in &self.pending {
+            // A pending write is only visible while the XCP view still
+            // resolves its range to the page it was pinned to — after
+            // a page switch the master reads the other page, pristine.
+            if self.memory.resolve_write(w.addr, w.data.len()) == Ok(w.target) {
+                overlay(addr, buf, w.addr, &w.data);
+            }
+        }
+        Ok(())
+    }
+
     /// Builds `RES + n data bytes` read at `addr`, or the ERR packet
     /// if `n` overflows MAX_CTO or the read leaves the memory region.
     fn read_response(&self, addr: u32, n: u8) -> Result<Vec<u8>, Vec<u8>> {
@@ -609,25 +665,53 @@ impl<M: Memory> Slave<M> {
         }
         let mut resp = vec![0u8; 1 + usize::from(n)];
         resp[0] = PID_RES;
-        match self.memory.read(addr, &mut resp[1..]) {
+        match self.xcp_read(addr, &mut resp[1..]) {
             Ok(()) => Ok(resp),
             Err(_) => Err(error(err::OUT_OF_RANGE)),
         }
     }
 
-    /// Builds the RES packet for a write of `data` at `addr`, or the
-    /// ERR packet distinguishing addressing from permission failures.
+    /// Validates a write of `data` at `addr` — full addressing and
+    /// page-permission checks, exactly the error responses an
+    /// immediate write would produce — and **queues** it for the next
+    /// vECU sync point instead of applying it (REQ_0006). The RES
+    /// acknowledgment is per protocol; ADR_0005 knowingly accepts
+    /// acknowledged-but-not-yet-applied.
     fn write_response(&mut self, addr: u32, data: &[u8]) -> Result<Vec<u8>, Vec<u8>> {
-        match self.memory.write(addr, data) {
-            Ok(()) => Ok(vec![PID_RES]),
-            Err(WriteError::OutOfRange) => Err(error(err::OUT_OF_RANGE)),
-            Err(WriteError::WriteProtected) => Err(error(err::WRITE_PROTECTED)),
+        let target = match self.memory.resolve_write(addr, data.len()) {
+            Ok(target) => target,
+            Err(WriteError::OutOfRange) => return Err(error(err::OUT_OF_RANGE)),
+            Err(WriteError::WriteProtected) => return Err(error(err::WRITE_PROTECTED)),
+        };
+        if !data.is_empty() {
+            self.pending.push(PendingWrite {
+                addr,
+                data: data.to_vec(),
+                target,
+            });
         }
+        Ok(vec![PID_RES])
     }
 }
 
 fn error(code: u8) -> Vec<u8> {
     vec![PID_ERR, code]
+}
+
+/// Copies the intersection of a pending write (`w_addr`, `w_data`)
+/// onto a read buffer (`addr`, `buf`).
+fn overlay(addr: u32, buf: &mut [u8], w_addr: u32, w_data: &[u8]) {
+    // Work in u64 so ranges near the top of the address space can't
+    // overflow.
+    let (r_start, r_end) = (u64::from(addr), u64::from(addr) + buf.len() as u64);
+    let (w_start, w_end) = (u64::from(w_addr), u64::from(w_addr) + w_data.len() as u64);
+    let start = r_start.max(w_start);
+    let end = r_end.min(w_end);
+    if start >= end {
+        return;
+    }
+    buf[(start - r_start) as usize..(end - r_start) as usize]
+        .copy_from_slice(&w_data[(start - w_start) as usize..(end - w_start) as usize]);
 }
 
 /// GET_DAQ_RESOLUTION_INFO: ODT entry granularity 1 byte and
