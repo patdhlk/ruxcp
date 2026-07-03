@@ -3,3 +3,31 @@
 //! Pure state machine per ADR_0002: feed incoming CMD packets in as
 //! bytes, get response packets back as bytes. No I/O, no clocks, no
 //! async — transports drive this from the outside.
+
+mod memory;
+mod slave;
+
+pub use memory::{Memory, OutOfRange, StubMemory};
+pub use slave::Slave;
+
+/// XCP command PIDs handled by this slave.
+pub mod cmd {
+    pub const CONNECT: u8 = 0xFF;
+    pub const DISCONNECT: u8 = 0xFE;
+    pub const GET_STATUS: u8 = 0xFD;
+    pub const SET_MTA: u8 = 0xF6;
+    pub const UPLOAD: u8 = 0xF5;
+    pub const SHORT_UPLOAD: u8 = 0xF4;
+}
+
+/// Packet identifier of a positive response (RES).
+pub const PID_RES: u8 = 0xFF;
+/// Packet identifier of an error response (ERR).
+pub const PID_ERR: u8 = 0xFE;
+
+/// XCP error codes carried in ERR packets.
+pub mod err {
+    pub const CMD_UNKNOWN: u8 = 0x20;
+    pub const CMD_SYNTAX: u8 = 0x21;
+    pub const OUT_OF_RANGE: u8 = 0x22;
+}
