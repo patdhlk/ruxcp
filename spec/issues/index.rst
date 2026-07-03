@@ -122,7 +122,7 @@ Issues
 
 .. issue:: Zero-dep A2L consumption for address layout
    :id: ISSUE_0008
-   :status: in-progress
+   :status: done
    :kind: feature
    :implements: REQ_0010
 
