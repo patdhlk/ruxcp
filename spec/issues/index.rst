@@ -8,7 +8,7 @@ Issues
 
 .. issue:: Tracer bullet: UDP transport + sans-io core, CONNECT to UPLOAD round trip
    :id: ISSUE_0001
-   :status: ready-for-human
+   :status: in-progress
    :kind: feature
    :implements: REQ_0001
 

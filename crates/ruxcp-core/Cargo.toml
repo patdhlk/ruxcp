@@ -1,0 +1,9 @@
+# Sans-io XCP protocol core (ADR_0002): no I/O, no clocks, no async.
+# This crate must keep an empty [dependencies] section — the workspace
+# layout (ADR_0007) exists so cargo enforces that structurally.
+[package]
+name = "ruxcp-core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]

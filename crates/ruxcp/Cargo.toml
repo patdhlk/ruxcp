@@ -1,0 +1,11 @@
+[package]
+name = "ruxcp"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+ruxcp-core = { path = "../ruxcp-core" }
+ruxcp-transport = { path = "../ruxcp-transport" }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "net", "macros", "time"] }

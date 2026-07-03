@@ -1,0 +1,11 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/ruxcp-core",
+    "crates/ruxcp-transport",
+    "crates/ruxcp",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
