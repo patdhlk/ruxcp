@@ -72,6 +72,19 @@ fn empty_packet_gets_no_response() {
 }
 
 #[test]
+fn get_status_reports_clean_session() {
+    let mut s = slave();
+    s.handle_command(&[0xFF, 0x00]);
+    let resp = s.handle_command(&[0xFD]);
+    // PID, session status, resource protection (nothing protected),
+    // reserved, session configuration id (u16 LE).
+    assert_eq!(
+        resp.as_deref(),
+        Some(&[0xFF, 0x00, 0x00, 0x00, 0x00, 0x00][..])
+    );
+}
+
+#[test]
 fn unknown_command_while_connected_is_err_cmd_unknown() {
     let mut s = slave();
     s.handle_command(&[0xFF, 0x00]);

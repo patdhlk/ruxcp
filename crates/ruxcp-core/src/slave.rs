@@ -45,6 +45,7 @@ impl<M: Memory> Slave<M> {
         Some(match pid {
             cmd::CONNECT => self.connect(params),
             cmd::DISCONNECT => self.disconnect(),
+            cmd::GET_STATUS => self.get_status(),
             _ => error(err::CMD_UNKNOWN),
         })
     }
@@ -65,6 +66,16 @@ impl<M: Memory> Slave<M> {
             max_dto_1,
             PROTOCOL_LAYER_VERSION,
             TRANSPORT_LAYER_VERSION,
+        ]
+    }
+
+    fn get_status(&self) -> Vec<u8> {
+        vec![
+            PID_RES, 0x00, // CURRENT_SESSION_STATUS: no store/clear requests, no DAQ
+            0x00, // RESOURCE PROTECTION STATUS: nothing seed&key-protected
+            0x00, // reserved
+            0x00, // SESSION CONFIGURATION ID (u16 LE)
+            0x00,
         ]
     }
 
