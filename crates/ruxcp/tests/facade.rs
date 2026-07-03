@@ -7,7 +7,8 @@ use std::net::{TcpStream, UdpSocket};
 use std::time::Duration;
 
 use ruxcp::{
-    PageAccess, PageSpec, SegmentedMemory, Slave, StubMemory, TcpServer, UdpServer, frame,
+    Accessor, Memory as _, PageAccess, PageSpec, SegmentedMemory, Slave, StubMemory, TcpServer,
+    UdpServer, frame,
 };
 
 #[tokio::test(flavor = "multi_thread")]
@@ -146,5 +147,73 @@ async fn facade_serves_segmented_memory_calibration_end_to_end() {
     assert_eq!(
         request(&[0xF4, 0x04, 0x00, 0x00, 0x00, 0x20, 0x00, 0x00]),
         [0xFF, 0x10, 0x20, 0x30, 0x40]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn facade_switches_and_copies_calibration_pages_over_udp() {
+    // The ISSUE_0004 workflow over a real transport: one segment,
+    // RAM working page 0 (blank) and ROM reference page 1.
+    let mut memory = SegmentedMemory::builder()
+        .segment(
+            0,
+            0x1000,
+            4,
+            vec![
+                PageSpec::blank(PageAccess::ReadWrite),
+                PageSpec::initialized(PageAccess::ReadOnly, vec![0x51, 0x52, 0x53, 0x54]),
+            ],
+        )
+        .build()
+        .unwrap();
+    // The vECU side pins its accessor explicitly via the re-exported
+    // Memory trait and Accessor before the server takes ownership.
+    memory.set_page(Accessor::Ecu, 0, 0).unwrap();
+
+    let server = UdpServer::bind("127.0.0.1:0").await.unwrap();
+    let addr = server.local_addr().unwrap();
+    tokio::spawn(server.serve(Slave::new(memory)));
+
+    let master = UdpSocket::bind("127.0.0.1:0").unwrap();
+    master.connect(addr).unwrap();
+    master
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    let mut buf = [0u8; 1500];
+    let mut ctr = 0u16;
+    let mut request = |packet: &[u8]| -> Vec<u8> {
+        master.send(&frame::encode(ctr, packet)).unwrap();
+        ctr = ctr.wrapping_add(1);
+        let n = master.recv(&mut buf).unwrap();
+        let (_, resp) = frame::decode(&buf[..n]).unwrap();
+        resp.to_vec()
+    };
+
+    // CONNECT advertises the CAL/PAG resource.
+    let connect = request(&[0xFF, 0x00]);
+    assert_eq!(connect[0], 0xFF);
+    assert_eq!(connect[1] & 0x01, 0x01);
+    // The layout is discoverable: 1 segment, 2 pages.
+    assert_eq!(request(&[0xE9]), [0xFF, 0x01, 0x00]);
+    assert_eq!(
+        request(&[0xE8, 0x01, 0x00, 0x00, 0x00]),
+        [0xFF, 0x02, 0x00, 0x00, 0x00, 0x00]
+    );
+    // Switch XCP access to the reference page and read it; the ECU
+    // selector still reports the working page.
+    assert_eq!(request(&[0xEB, 0x02, 0x00, 0x01]), [0xFF]);
+    assert_eq!(
+        request(&[0xF4, 0x04, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00]),
+        [0xFF, 0x51, 0x52, 0x53, 0x54]
+    );
+    assert_eq!(request(&[0xEA, 0x01, 0x00]), [0xFF, 0x00, 0x00, 0x00]);
+    assert_eq!(request(&[0xEA, 0x02, 0x00]), [0xFF, 0x00, 0x00, 0x01]);
+    // COPY_CAL_PAGE reference -> working, then read the working page:
+    // byte-identical to the reference.
+    assert_eq!(request(&[0xE4, 0x00, 0x01, 0x00, 0x00]), [0xFF]);
+    assert_eq!(request(&[0xEB, 0x02, 0x00, 0x00]), [0xFF]);
+    assert_eq!(
+        request(&[0xF4, 0x04, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00]),
+        [0xFF, 0x51, 0x52, 0x53, 0x54]
     );
 }

@@ -19,7 +19,7 @@
 //! ```
 
 pub use ruxcp_core::{
-    LayoutError, Memory, OutOfRange, PID_ERR, PID_RES, PageAccess, PageSpec, SegmentedMemory,
-    SegmentedMemoryBuilder, Slave, StubMemory, WriteError, cmd, err,
+    Accessor, LayoutError, Memory, OutOfRange, PID_ERR, PID_RES, PageAccess, PageError, PageSpec,
+    SegmentInfo, SegmentedMemory, SegmentedMemoryBuilder, Slave, StubMemory, WriteError, cmd, err,
 };
 pub use ruxcp_transport::{TcpServer, Transport, UdpServer, frame};
