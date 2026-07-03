@@ -87,7 +87,7 @@ issue_backend = "sphinx-needs"
 spec_dir = "spec"
 builder = "sphinx-build"  # repo will be open sourced — flip to "ubc" once the OSS LICENSE lands and ubc's open-source detection kicks in (ADR_0006)
 issue_doc = "spec/issues/index.rst"
-# features_dir = "spec/features"                     # written by /to-prd on first use
+features_dir = "spec/features"
 decisions_doc = "spec/architecture/index.rst"
 # terms_doc = "spec/glossary.rst"                    # written by /grill-with-docs on first use
 

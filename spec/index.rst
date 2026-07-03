@@ -9,6 +9,7 @@ of simulated / virtual ECUs.
 .. toctree::
    :maxdepth: 2
 
+   features/index
    requirements/index
    architecture/index
    glossary
