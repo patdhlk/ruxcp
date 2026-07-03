@@ -46,8 +46,16 @@
 //! ```
 
 mod a2lgen;
+mod a2limport;
+
+/// The A2L description model, emitter, and parser (re-export of the
+/// zero-dependency `ruxcp-a2l` crate): [`a2l::A2l::parse`] reads an
+/// existing file, [`memory_from_a2l`]/[`slave_from_a2l`] lay ruxcp's
+/// virtual memory out to match it (REQ_0010).
+pub use ruxcp_a2l as a2l;
 
 pub use a2lgen::{A2lConfig, generate_a2l};
+pub use a2limport::{memory_from_a2l, slave_from_a2l};
 pub use ruxcp_core::{
     Accessor, Conversion, DAQ_QUEUE_CAPACITY, Direction, EntryInfo, EntryOptions, EventChannel,
     Handle, LayoutError, MAX_CTO, MAX_DTO, Memory, OutOfRange, PENDING_WRITE_CAPACITY, PID_ERR,
