@@ -1,3 +1,4 @@
+use crate::daq::{EventChannel, UnknownEvent};
 use crate::{Accessor, Memory, PID_ERR, PID_RES, PageError, WriteError, cmd, err};
 
 /// SET_CAL_PAGE / GET_CAL_PAGE mode bit: the ECU-access selector.
@@ -28,16 +29,56 @@ pub struct Slave<M: Memory> {
     memory: M,
     connected: bool,
     mta: u32,
+    events: Vec<EventChannel>,
+    /// Last simulation time seen (microseconds), as supplied by the
+    /// vECU via [`Self::trigger_event`] or [`Self::set_sim_time`] —
+    /// GET_DAQ_CLOCK reports this; 0 before any time arrived.
+    sim_time: u32,
 }
 
 impl<M: Memory> Slave<M> {
-    /// Creates a disconnected slave over the given memory.
+    /// Creates a disconnected slave over the given memory, without
+    /// DAQ event channels (measurement needs [`Self::with_events`]).
     pub fn new(memory: M) -> Self {
+        Self::with_events(memory, Vec::new())
+    }
+
+    /// Creates a disconnected slave over the given memory with the
+    /// vECU's declared DAQ event channels.
+    pub fn with_events(memory: M, events: Vec<EventChannel>) -> Self {
         Self {
             memory,
             connected: false,
             mta: 0,
+            events,
+            sim_time: 0,
         }
+    }
+
+    /// The declared DAQ event channels (A2L generation reads these).
+    pub fn events(&self) -> &[EventChannel] {
+        &self.events
+    }
+
+    /// Called by the vECU on its sim thread when the event channel
+    /// `event` occurs at simulation time `sim_time` (microseconds):
+    /// samples every running DAQ list assigned to the event — one
+    /// consistent snapshot per event — and remembers the time for
+    /// GET_DAQ_CLOCK. Sans-io: this is the only way time enters the
+    /// slave (besides [`Self::set_sim_time`]).
+    pub fn trigger_event(&mut self, event: u16, sim_time: u32) -> Result<(), UnknownEvent> {
+        if !self.events.iter().any(|e| e.id == event) {
+            return Err(UnknownEvent(event));
+        }
+        self.sim_time = sim_time;
+        Ok(())
+    }
+
+    /// Updates the slave's notion of simulation time (microseconds)
+    /// without triggering any event, e.g. so GET_DAQ_CLOCK is
+    /// meaningful between events.
+    pub fn set_sim_time(&mut self, sim_time: u32) {
+        self.sim_time = sim_time;
     }
 
     /// Whether an XCP session is currently established.
@@ -79,6 +120,7 @@ impl<M: Memory> Slave<M> {
             cmd::GET_PAG_PROCESSOR_INFO => self.get_pag_processor_info(),
             cmd::GET_SEGMENT_INFO => self.get_segment_info(params),
             cmd::COPY_CAL_PAGE => self.copy_cal_page(params),
+            cmd::GET_DAQ_CLOCK => self.get_daq_clock(),
             _ => error(err::CMD_UNKNOWN),
         })
     }
@@ -304,6 +346,15 @@ impl<M: Memory> Slave<M> {
             Ok(()) => vec![PID_RES],
             Err(e) => page_error(e),
         }
+    }
+
+    /// GET_DAQ_CLOCK: three reserved bytes, then the receive
+    /// timestamp (u32 LE) — the last vECU-supplied simulation time in
+    /// microseconds, 0 before any arrived (REQ_0008: never a host
+    /// clock).
+    fn get_daq_clock(&self) -> Vec<u8> {
+        let [t0, t1, t2, t3] = self.sim_time.to_le_bytes();
+        vec![PID_RES, 0x00, 0x00, 0x00, t0, t1, t2, t3]
     }
 
     /// Builds `RES + n data bytes` read at `addr`, or the ERR packet

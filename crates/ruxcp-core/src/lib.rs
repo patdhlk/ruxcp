@@ -4,10 +4,12 @@
 //! bytes, get response packets back as bytes. No I/O, no clocks, no
 //! async — transports drive this from the outside.
 
+mod daq;
 mod memory;
 mod segmented;
 mod slave;
 
+pub use daq::{EventChannel, UnknownEvent};
 pub use memory::{Accessor, Memory, OutOfRange, PageError, SegmentInfo, StubMemory, WriteError};
 pub use segmented::{LayoutError, PageAccess, PageSpec, SegmentedMemory, SegmentedMemoryBuilder};
 pub use slave::Slave;
@@ -28,6 +30,7 @@ pub mod cmd {
     pub const GET_PAG_PROCESSOR_INFO: u8 = 0xE9;
     pub const GET_SEGMENT_INFO: u8 = 0xE8;
     pub const COPY_CAL_PAGE: u8 = 0xE4;
+    pub const GET_DAQ_CLOCK: u8 = 0xDC;
 }
 
 /// Packet identifier of a positive response (RES).
