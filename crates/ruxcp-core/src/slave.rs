@@ -322,6 +322,13 @@ impl<M: Memory> Slave<M> {
     /// XOR mask X (u16 LE). Per ASAM MCD-1 XCP, on the 32-bit word M
     /// at the MTA (little-endian per COMM_MODE_BASIC):
     /// `M = (M & !(A << S)) ^ (X << S)`. The MTA is not advanced.
+    ///
+    /// The word is read through the XCP overlay (read-your-writes:
+    /// masks stack on still-pending DOWNLOADs the way the master
+    /// observes them) and the result is queued as its **resolved
+    /// byte-write**, not as a mask operation — applying masks at the
+    /// sync point against possibly sim-mutated state would produce
+    /// values the master never saw or verified.
     fn modify_bits(&mut self, params: &[u8]) -> Vec<u8> {
         let Some([s, a0, a1, x0, x1]) = params.first_chunk() else {
             return error(err::CMD_SYNTAX);
@@ -333,7 +340,7 @@ impl<M: Memory> Slave<M> {
         let a = u32::from(u16::from_le_bytes([*a0, *a1])) << s;
         let x = u32::from(u16::from_le_bytes([*x0, *x1])) << s;
         let mut word = [0u8; 4];
-        if self.memory.read(self.mta, &mut word).is_err() {
+        if self.xcp_read(self.mta, &mut word).is_err() {
             return error(err::OUT_OF_RANGE);
         }
         let m = (u32::from_le_bytes(word) & !a) ^ x;

@@ -120,6 +120,30 @@ fn upload_overlays_partially_overlapping_pending_writes() {
     assert_eq!(resp.as_deref(), Some(&[0xFF, 0x10, 0xA1, 0xB2, 0x13][..]));
 }
 
+#[test]
+fn modify_bits_masks_the_pending_word_and_queues_the_resolved_bytes() {
+    let mut s = ram_slave();
+    // A pending DOWNLOAD puts the LE word 0xEFBEADDE at 0x1000 —
+    // still unapplied.
+    s.handle_command(&set_mta(0x1000));
+    s.handle_command(&[0xF0, 0x04, 0xDE, 0xAD, 0xBE, 0xEF]);
+    // MODIFY_BITS on the same word: read-your-writes — the masks
+    // apply to the pending bytes, not the stale page. S=8,
+    // AND=0x00FF, XOR=0x0012: M = (M & !0x0000FF00) ^ 0x00001200 =
+    // 0xEFBE12DE.
+    s.handle_command(&set_mta(0x1000));
+    let resp = s.handle_command(&[0xEC, 0x08, 0xFF, 0x00, 0x12, 0x00]);
+    assert_eq!(resp.as_deref(), Some(RES));
+    // The master's verification UPLOAD sees the masked result...
+    let resp = s.handle_command(&short_upload(4, 0x1000));
+    assert_eq!(resp.as_deref(), Some(&[0xFF, 0xDE, 0x12, 0xBE, 0xEF][..]));
+    // ...while the sim side still sees only applied state.
+    assert_eq!(ecu4(&s, 0x1000), [0x10, 0x11, 0x12, 0x13]);
+    // The sync point lands both queued mutations, FIFO.
+    assert_eq!(s.apply_pending_writes(), 2);
+    assert_eq!(ecu4(&s, 0x1000), [0xDE, 0x12, 0xBE, 0xEF]);
+}
+
 // --- Failing writes still ERR at command time ------------------------
 
 #[test]
