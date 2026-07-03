@@ -284,6 +284,29 @@ fn truncated_modify_bits_is_a_syntax_error() {
 }
 
 #[test]
+fn download_next_without_a_block_transfer_is_a_sequence_error() {
+    // Block mode is not supported yet: a standalone DOWNLOAD_NEXT is
+    // out of sequence per the spec (ERR_SEQUENCE), and nothing is
+    // written.
+    let mut s = connected_slave();
+    s.handle_command(&set_mta(0x00, 0x0001_0000));
+    let resp = s.handle_command(&[0xEF, 0x02, 0x00, 0x00]);
+    assert_eq!(resp.as_deref(), Some(&[0xFE, 0x29][..]));
+    let resp = s.handle_command(&[0xF5, 0x02]);
+    assert_eq!(resp.as_deref(), Some(&[0xFF, 0xDE, 0xAD][..]));
+}
+
+#[test]
+fn download_of_zero_elements_is_acknowledged_and_writes_nothing() {
+    let mut s = connected_slave();
+    s.handle_command(&set_mta(0x00, 0x0001_0000));
+    let resp = s.handle_command(&[0xF0, 0x00]);
+    assert_eq!(resp.as_deref(), Some(&[0xFF][..]));
+    let resp = s.handle_command(&[0xF5, 0x02]);
+    assert_eq!(resp.as_deref(), Some(&[0xFF, 0xDE, 0xAD][..]));
+}
+
+#[test]
 fn unknown_command_while_connected_is_err_cmd_unknown() {
     let mut s = slave();
     s.handle_command(&[0xFF, 0x00]);

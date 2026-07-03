@@ -50,6 +50,11 @@ impl<M: Memory> Slave<M> {
             cmd::UPLOAD => self.upload(params),
             cmd::SHORT_UPLOAD => self.short_upload(params),
             cmd::DOWNLOAD => self.download(params),
+            // Block-mode transfers are not supported yet, so a
+            // DOWNLOAD_NEXT can never continue anything: it is always
+            // out of sequence (masters that respect the advertised
+            // standard mode never send it).
+            cmd::DOWNLOAD_NEXT => error(err::SEQUENCE),
             cmd::MODIFY_BITS => self.modify_bits(params),
             _ => error(err::CMD_UNKNOWN),
         })
