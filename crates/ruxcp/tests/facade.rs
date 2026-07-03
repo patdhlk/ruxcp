@@ -6,7 +6,9 @@ use std::io::{Read, Write};
 use std::net::{TcpStream, UdpSocket};
 use std::time::Duration;
 
-use ruxcp::{Slave, StubMemory, TcpServer, UdpServer, frame};
+use ruxcp::{
+    PageAccess, PageSpec, SegmentedMemory, Slave, StubMemory, TcpServer, UdpServer, frame,
+};
 
 #[tokio::test(flavor = "multi_thread")]
 async fn facade_serves_a_stub_slave_end_to_end() {
@@ -71,5 +73,78 @@ async fn facade_serves_a_stub_slave_over_tcp_too() {
             1
         ),
         [0xFF, 0xCA, 0xFE, 0xBA, 0xBE]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn facade_serves_segmented_memory_calibration_end_to_end() {
+    // Segment 0: RAM working page at 0x1000; segment 1: ROM reference
+    // page at 0x2000 — the ISSUE_0003 verify criteria over a real
+    // transport.
+    let memory = SegmentedMemory::builder()
+        .segment(
+            0,
+            0x1000,
+            4,
+            vec![PageSpec::initialized(
+                PageAccess::ReadWrite,
+                vec![0xCA, 0xFE, 0xBA, 0xBE],
+            )],
+        )
+        .segment(
+            1,
+            0x2000,
+            4,
+            vec![PageSpec::initialized(
+                PageAccess::ReadOnly,
+                vec![0x10, 0x20, 0x30, 0x40],
+            )],
+        )
+        .build()
+        .unwrap();
+
+    let server = UdpServer::bind("127.0.0.1:0").await.unwrap();
+    let addr = server.local_addr().unwrap();
+    tokio::spawn(server.serve(Slave::new(memory)));
+
+    let master = UdpSocket::bind("127.0.0.1:0").unwrap();
+    master.connect(addr).unwrap();
+    master
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    let mut buf = [0u8; 1500];
+    let mut ctr = 0u16;
+
+    let mut request = |packet: &[u8]| -> Vec<u8> {
+        master.send(&frame::encode(ctr, packet)).unwrap();
+        ctr = ctr.wrapping_add(1);
+        let n = master.recv(&mut buf).unwrap();
+        let (_, resp) = frame::decode(&buf[..n]).unwrap();
+        resp.to_vec()
+    };
+
+    assert_eq!(request(&[0xFF, 0x00])[0], 0xFF);
+
+    // DOWNLOAD to the RAM working page reads back changed via UPLOAD.
+    assert_eq!(
+        request(&[0xF6, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00]),
+        [0xFF]
+    );
+    assert_eq!(request(&[0xF0, 0x04, 0x01, 0x02, 0x03, 0x04]), [0xFF]);
+    assert_eq!(
+        request(&[0xF4, 0x04, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00]),
+        [0xFF, 0x01, 0x02, 0x03, 0x04]
+    );
+
+    // DOWNLOAD targeting the ROM reference page is write-protected
+    // and the page keeps its contents.
+    assert_eq!(
+        request(&[0xF6, 0x00, 0x00, 0x00, 0x00, 0x20, 0x00, 0x00]),
+        [0xFF]
+    );
+    assert_eq!(request(&[0xF0, 0x02, 0xAA, 0xBB]), [0xFE, 0x30]);
+    assert_eq!(
+        request(&[0xF4, 0x04, 0x00, 0x00, 0x00, 0x20, 0x00, 0x00]),
+        [0xFF, 0x10, 0x20, 0x30, 0x40]
     );
 }
