@@ -68,6 +68,23 @@ impl Master {
         self.send(packet);
         self.recv()
     }
+
+    /// Expects silence: no bytes from the slave within a shortened
+    /// read timeout.
+    fn expect_no_response(&mut self) {
+        assert_eq!(self.reframer.next_message(), None, "buffered response");
+        self.stream
+            .set_read_timeout(Some(Duration::from_millis(200)))
+            .expect("set timeout");
+        let mut buf = [0u8; 64];
+        match self.stream.read(&mut buf) {
+            Err(_) => {} // timed out: silence, as expected
+            Ok(n) => panic!("expected silence, got {n} bytes"),
+        }
+        self.stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .expect("set timeout");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -113,4 +130,54 @@ async fn coalesced_commands_in_one_segment_each_get_a_response() {
     let (ctr, resp) = master.recv();
     assert_eq!(ctr, 1);
     assert_eq!(resp, [0xFF, 0x00, 0x00, 0x00, 0x00, 0x00]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn second_connection_waits_until_disconnect_frees_the_slot() {
+    let addr = spawn_slave().await;
+    let mut master = Master::new(addr);
+    let (_, resp) = master.request(&[0xFF, 0x00]);
+    assert_eq!(resp[0], 0xFF);
+
+    // A second "master" can complete the TCP handshake (listener
+    // backlog) but stays unaccepted while the first session is live —
+    // even its CONNECT goes unanswered.
+    let mut intruder = Master::new(addr);
+    intruder.send(&[0xFF, 0x00]);
+    intruder.expect_no_response();
+
+    // The active master is still served.
+    let (_, resp) = master.request(&[0xFD]);
+    assert_eq!(resp[0], 0xFF);
+
+    // DISCONNECT frees the slot: the slave answers it, closes the
+    // stream, and serves the queued connection next.
+    let (_, resp) = master.request(&[0xFE]);
+    assert_eq!(resp, [0xFF]);
+    let mut buf = [0u8; 64];
+    assert_eq!(
+        master.stream.read(&mut buf).expect("read after disconnect"),
+        0,
+        "slave should close the stream after DISCONNECT"
+    );
+    let (_, resp) = intruder.recv();
+    assert_eq!(resp[0], 0xFF, "queued CONNECT answered after slot freed");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn socket_close_while_connected_resets_the_session() {
+    let addr = spawn_slave().await;
+    let mut master = Master::new(addr);
+    let (_, resp) = master.request(&[0xFF, 0x00]);
+    assert_eq!(resp[0], 0xFF);
+    drop(master); // abrupt close, no XCP DISCONNECT
+
+    // The next master finds a fresh, disconnected session: GET_STATUS
+    // before CONNECT is ignored (a connected slave would answer it),
+    // and CONNECT succeeds.
+    let mut successor = Master::new(addr);
+    successor.send(&[0xFD]);
+    successor.expect_no_response();
+    let (_, resp) = successor.request(&[0xFF, 0x00]);
+    assert_eq!(resp[0], 0xFF);
 }
