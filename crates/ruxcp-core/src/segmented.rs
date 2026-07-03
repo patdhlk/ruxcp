@@ -212,6 +212,10 @@ impl Memory for SegmentedMemory {
         self.read_via(Accessor::Xcp, addr, buf)
     }
 
+    fn ecu_read(&self, addr: u32, buf: &mut [u8]) -> Result<(), OutOfRange> {
+        SegmentedMemory::ecu_read(self, addr, buf)
+    }
+
     fn write(&mut self, addr: u32, data: &[u8]) -> Result<(), WriteError> {
         let (i, offset) = self.resolve(addr, data.len())?;
         let page = self.segments[i].active_page_mut(Accessor::Xcp);

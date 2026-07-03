@@ -103,6 +103,16 @@ pub trait Memory {
     /// Reads `buf.len()` bytes starting at virtual address `addr`.
     fn read(&self, addr: u32, buf: &mut [u8]) -> Result<(), OutOfRange>;
 
+    /// Reads like [`Self::read`] but through the **ECU-side** view of
+    /// the memory — the path DAQ sampling takes on the sim thread
+    /// (REQ_0005). Memories without per-accessor state (like
+    /// [`StubMemory`]) have a single view, hence the default;
+    /// [`crate::SegmentedMemory`] resolves through its ECU-access
+    /// page selectors instead.
+    fn ecu_read(&self, addr: u32, buf: &mut [u8]) -> Result<(), OutOfRange> {
+        self.read(addr, buf)
+    }
+
     /// Writes `data` starting at virtual address `addr`. On any
     /// error the memory is left unchanged.
     fn write(&mut self, addr: u32, data: &[u8]) -> Result<(), WriteError>;

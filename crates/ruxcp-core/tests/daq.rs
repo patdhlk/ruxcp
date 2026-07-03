@@ -2,7 +2,7 @@
 //! list allocation, sampling. Raw CMD frames in, exact bytes out —
 //! no sockets, no clocks (ADR_0002).
 
-use ruxcp_core::{EventChannel, Slave, StubMemory};
+use ruxcp_core::{EventChannel, Memory, PageAccess, PageSpec, SegmentedMemory, Slave, StubMemory};
 
 /// A connected slave with two declared event channels over 16 bytes
 /// at 0x1000.
@@ -553,6 +553,177 @@ fn start_stop_synch_drives_selected_lists() {
         s.handle_command(&start_stop_synch(4)).as_deref(),
         Some(ERR_OUT_OF_RANGE)
     );
+}
+
+// --- Slice 5: sampling into the DTO queue ----------------------------
+
+/// Drains every queued DTO packet.
+fn drain(s: &mut Slave<impl Memory>) -> Vec<Vec<u8>> {
+    let mut dtos = Vec::new();
+    while let Some(dto) = s.pop_dto() {
+        dtos.push(dto);
+    }
+    dtos
+}
+
+/// A connected slave over known bytes 0x10..0x1F at 0x1000 with one
+/// timestamped list on event 0: ODT0 = 2 bytes @0x1000, ODT1 =
+/// 1 byte @0x1002.
+fn measuring_slave() -> Slave<StubMemory> {
+    let mut s = Slave::with_events(
+        StubMemory::new(0x1000, (0x10..0x20).collect()),
+        vec![EventChannel::new(0, "step"), EventChannel::new(1, "10ms")],
+    );
+    s.handle_command(&[0xFF, 0x00]);
+    s.handle_command(&free_daq());
+    s.handle_command(&alloc_daq(1));
+    s.handle_command(&alloc_odt(0, 2));
+    s.handle_command(&alloc_odt_entry(0, 0, 1));
+    s.handle_command(&alloc_odt_entry(0, 1, 1));
+    s.handle_command(&set_daq_ptr(0, 0, 0));
+    s.handle_command(&write_daq(0xFF, 2, 0, 0x1000));
+    s.handle_command(&set_daq_ptr(0, 1, 0));
+    s.handle_command(&write_daq(0xFF, 1, 0, 0x1002));
+    s.handle_command(&set_daq_list_mode(MODE_TIMESTAMP, 0, 0, 1, 0));
+    s
+}
+
+#[test]
+fn trigger_event_samples_running_lists_into_timestamped_dtos() {
+    let mut s = measuring_slave();
+    s.handle_command(&start_stop_daq_list(1, 0));
+    s.trigger_event(0, 0xAABB_CCDD).unwrap();
+    let dtos = drain(&mut s);
+    // ODT0: absolute PID 0, u32 LE timestamp, then the entry bytes;
+    // ODT1: PID 1, entry bytes only. Timestamps are exactly the
+    // vECU-supplied sim time (REQ_0008).
+    assert_eq!(
+        dtos,
+        vec![
+            vec![0x00, 0xDD, 0xCC, 0xBB, 0xAA, 0x10, 0x11],
+            vec![0x01, 0x12],
+        ]
+    );
+}
+
+#[test]
+fn lists_only_sample_for_their_assigned_event_and_while_running() {
+    let mut s = measuring_slave();
+    // Not started yet: triggering produces nothing.
+    s.trigger_event(0, 1).unwrap();
+    assert!(drain(&mut s).is_empty());
+    // Started, but a different event fires: nothing either.
+    s.handle_command(&start_stop_daq_list(1, 0));
+    s.trigger_event(1, 2).unwrap();
+    assert!(drain(&mut s).is_empty());
+    // The assigned event fires: two DTOs.
+    s.trigger_event(0, 3).unwrap();
+    assert_eq!(drain(&mut s).len(), 2);
+    // Stopped again: silence.
+    s.handle_command(&start_stop_daq_list(0, 0));
+    s.trigger_event(0, 4).unwrap();
+    assert!(drain(&mut s).is_empty());
+}
+
+#[test]
+fn sampling_reads_through_the_ecu_page_selectors() {
+    // Working page 0 (ECU + XCP start there) vs reference page 1.
+    // The master points XCP access at page 1; sampling on the sim
+    // thread must still see the ECU page (REQ_0005 seam).
+    let memory = SegmentedMemory::builder()
+        .segment(
+            0,
+            0x1000,
+            4,
+            vec![
+                PageSpec::initialized(PageAccess::ReadWrite, vec![0x01, 0x02, 0x03, 0x04]),
+                PageSpec::initialized(PageAccess::ReadOnly, vec![0x99, 0x99, 0x99, 0x99]),
+            ],
+        )
+        .build()
+        .unwrap();
+    let mut s = Slave::with_events(memory, vec![EventChannel::new(0, "step")]);
+    s.handle_command(&[0xFF, 0x00]);
+    s.handle_command(&free_daq());
+    s.handle_command(&alloc_daq(1));
+    s.handle_command(&alloc_odt(0, 1));
+    s.handle_command(&alloc_odt_entry(0, 0, 1));
+    s.handle_command(&set_daq_ptr(0, 0, 0));
+    s.handle_command(&write_daq(0xFF, 2, 0, 0x1000));
+    s.handle_command(&set_daq_list_mode(0x00, 0, 0, 1, 0));
+    s.handle_command(&start_stop_daq_list(1, 0));
+    // Master switches XCP access to the reference page.
+    assert_eq!(
+        s.handle_command(&[0xEB, 0x02, 0x00, 0x01]).as_deref(),
+        Some(RES)
+    );
+    s.trigger_event(0, 10).unwrap();
+    assert_eq!(drain(&mut s), vec![vec![0x00, 0x01, 0x02]]);
+}
+
+#[test]
+fn a_prescaler_samples_every_nth_trigger() {
+    let mut s = measuring_slave();
+    s.handle_command(&set_daq_list_mode(0x00, 0, 0, 2, 0));
+    s.handle_command(&start_stop_daq_list(1, 0));
+    s.trigger_event(0, 1).unwrap();
+    assert!(drain(&mut s).is_empty());
+    s.trigger_event(0, 2).unwrap();
+    assert_eq!(drain(&mut s).len(), 2);
+    s.trigger_event(0, 3).unwrap();
+    assert!(drain(&mut s).is_empty());
+    s.trigger_event(0, 4).unwrap();
+    assert_eq!(drain(&mut s).len(), 2);
+}
+
+#[test]
+fn unwritten_entries_are_skipped_when_sampling() {
+    let mut s = slave_with_events();
+    s.handle_command(&free_daq());
+    s.handle_command(&alloc_daq(1));
+    s.handle_command(&alloc_odt(0, 1));
+    s.handle_command(&alloc_odt_entry(0, 0, 2));
+    // Only entry 1 is written; entry 0 stays size 0 and contributes
+    // no bytes.
+    s.handle_command(&set_daq_ptr(0, 0, 1));
+    s.handle_command(&write_daq(0xFF, 1, 0, 0x1000));
+    s.handle_command(&set_daq_list_mode(0x00, 0, 0, 1, 0));
+    s.handle_command(&start_stop_daq_list(1, 0));
+    s.trigger_event(0, 1).unwrap();
+    assert_eq!(drain(&mut s), vec![vec![0x00, 0x00]]);
+}
+
+#[test]
+fn a_full_queue_drops_the_whole_event_and_counts_the_overflow() {
+    let mut s = measuring_slave();
+    s.handle_command(&start_stop_daq_list(1, 0));
+    assert_eq!(s.daq_overflow_events(), 0);
+    // Each trigger enqueues 2 DTOs; fill the queue exactly.
+    for t in 0..ruxcp_core::DAQ_QUEUE_CAPACITY as u32 / 2 {
+        s.trigger_event(0, t).unwrap();
+    }
+    assert_eq!(s.daq_overflow_events(), 0);
+    // One more event: no partial DTOs land, the event is dropped.
+    s.trigger_event(0, 0xFFFF).unwrap();
+    assert_eq!(s.daq_overflow_events(), 1);
+    let dtos = drain(&mut s);
+    assert_eq!(dtos.len(), ruxcp_core::DAQ_QUEUE_CAPACITY);
+    // The last queued DTO still belongs to the last fitting event.
+    let last_ts_event = (ruxcp_core::DAQ_QUEUE_CAPACITY as u32 / 2) - 1;
+    assert_eq!(dtos[dtos.len() - 2][1..5], last_ts_event.to_le_bytes()[..]);
+    // Once drained, sampling resumes.
+    s.trigger_event(0, 7).unwrap();
+    assert_eq!(drain(&mut s).len(), 2);
+    assert_eq!(s.daq_overflow_events(), 1);
+}
+
+#[test]
+fn free_daq_discards_queued_dtos() {
+    let mut s = measuring_slave();
+    s.handle_command(&start_stop_daq_list(1, 0));
+    s.trigger_event(0, 1).unwrap();
+    s.handle_command(&free_daq());
+    assert!(drain(&mut s).is_empty());
 }
 
 #[test]

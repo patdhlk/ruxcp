@@ -73,7 +73,22 @@ impl<M: Memory> Slave<M> {
             return Err(UnknownEvent(event));
         }
         self.sim_time = sim_time;
+        self.daq.sample_event(event, sim_time, &self.memory);
         Ok(())
+    }
+
+    /// Removes and returns the oldest queued DTO packet; the
+    /// transport layer drains this after each trigger and ships the
+    /// packets to the master (interleaved with responses on the same
+    /// framed stream).
+    pub fn pop_dto(&mut self) -> Option<Vec<u8>> {
+        self.daq.dtos.pop_front()
+    }
+
+    /// How many events were dropped whole because the DTO queue was
+    /// full ([`crate::DAQ_QUEUE_CAPACITY`]).
+    pub fn daq_overflow_events(&self) -> u64 {
+        self.daq.overflow_events
     }
 
     /// Updates the slave's notion of simulation time (microseconds)

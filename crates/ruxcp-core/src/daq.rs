@@ -39,6 +39,12 @@ pub enum Direction {
     Stim,
 }
 
+/// Upper bound of the DTO queue in packets. When an event's DTOs
+/// would push the queue past this, the **whole event** is dropped
+/// (no partial samples) and counted in
+/// [`crate::Slave::daq_overflow_events`].
+pub const DAQ_QUEUE_CAPACITY: usize = 1024;
+
 /// Ceiling for ALLOC_DAQ: more lists than ODT PIDs could ever serve.
 pub(crate) const MAX_DAQ_LISTS: u16 = 252;
 /// Ceiling for the sum of all ODTs: absolute PIDs are one byte and
@@ -52,8 +58,6 @@ pub(crate) const MAX_ODT_ENTRIES: usize = 7;
 /// allocated entries have size 0 (skipped) until WRITE_DAQ fills them.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct OdtEntry {
-    // Read once the sampling slice lands; expect forces this out.
-    #[expect(dead_code)]
     pub(crate) addr: u32,
     pub(crate) size: u8,
 }
@@ -133,14 +137,71 @@ pub(crate) struct DaqEngine {
     /// The SET_DAQ_PTR target of the next WRITE_DAQ: (list, ODT,
     /// entry); auto-incremented over the entries by WRITE_DAQ.
     ptr: Option<(u16, u8, u8)>,
+    /// Sampled DTO packets awaiting transport pickup, FIFO.
+    pub(crate) dtos: std::collections::VecDeque<Vec<u8>>,
+    /// Events whose DTOs were dropped because the queue was full.
+    pub(crate) overflow_events: u64,
 }
 
 impl DaqEngine {
     /// FREE_DAQ: drops the whole configuration; always allowed.
+    /// Queued DTOs belong to the dropped configuration, so they are
+    /// discarded with it.
     pub(crate) fn free(&mut self) {
         self.lists.clear();
         self.ptr = None;
+        self.dtos.clear();
         self.state = AllocState::Freed;
+    }
+
+    /// Samples every running DAQ list assigned to `event` — in one
+    /// pass, on the caller's (sim) thread, so all values form one
+    /// consistent snapshot (REQ_0005) — and enqueues the resulting
+    /// DTO packets: absolute-PID byte, the u32 LE `sim_time` in ODT0
+    /// of timestamped lists, then the entry bytes read through the
+    /// ECU-side view of `memory`.
+    pub(crate) fn sample_event<M: crate::Memory>(&mut self, event: u16, sim_time: u32, memory: &M) {
+        let mut packets: Vec<Vec<u8>> = Vec::new();
+        let mut next_first_pid = 0u8;
+        for list in &mut self.lists {
+            let first_pid = next_first_pid;
+            next_first_pid = next_first_pid.wrapping_add(list.odts.len() as u8);
+            if !list.running || list.event != Some(event) {
+                continue;
+            }
+            list.triggers_seen += 1;
+            if list.triggers_seen < list.prescaler {
+                continue;
+            }
+            list.triggers_seen = 0;
+            for (k, odt) in list.odts.iter().enumerate() {
+                let mut pkt = Vec::with_capacity(usize::from(crate::slave::MAX_DTO));
+                pkt.push(first_pid + k as u8);
+                if k == 0 && list.timestamped {
+                    pkt.extend_from_slice(&sim_time.to_le_bytes());
+                }
+                for entry in odt.entries.iter().filter(|e| e.size > 0) {
+                    let start = pkt.len();
+                    pkt.resize(start + usize::from(entry.size), 0);
+                    // Entry addresses were validated at WRITE_DAQ and
+                    // the segment layout is immutable, so this cannot
+                    // fail; zero bytes would keep the packet shape if
+                    // it ever did.
+                    let _ = memory.ecu_read(entry.addr, &mut pkt[start..]);
+                }
+                packets.push(pkt);
+            }
+        }
+        if packets.is_empty() {
+            return;
+        }
+        if self.dtos.len() + packets.len() > DAQ_QUEUE_CAPACITY {
+            // All-or-nothing per event: a partially transferred event
+            // would masquerade as a consistent snapshot.
+            self.overflow_events += 1;
+            return;
+        }
+        self.dtos.extend(packets);
     }
 
     /// SET_DAQ_PTR: points the next WRITE_DAQ at one allocated entry.
@@ -360,6 +421,7 @@ impl DaqEngine {
     fn overflow(&mut self) -> DaqError {
         self.lists.clear();
         self.ptr = None;
+        self.dtos.clear();
         self.state = AllocState::Undefined;
         DaqError::MemoryOverflow
     }
