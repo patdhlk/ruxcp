@@ -188,7 +188,7 @@ Issues
 
 .. issue:: Review cleanup: rustdoc links, StubMemory demotion, zero-dep guard
    :id: ISSUE_0012
-   :status: in-progress
+   :status: done
    :kind: chore
    :links: ADR_0006, ADR_0007
 
