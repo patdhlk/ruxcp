@@ -228,8 +228,15 @@ pub trait Memory {
     }
 }
 
-/// A single byte buffer registered at a base address in the virtual
-/// address space (the ISSUE_0001 tracer-bullet memory model).
+/// A test/bring-up stub: a single byte buffer registered at a base
+/// address in the virtual address space (the ISSUE_0001 tracer-bullet
+/// memory model).
+///
+/// It declares no segments and enforces no page permissions — every
+/// byte is plain RAM, readable and writable. Real deployments use
+/// [`crate::SegmentedMemory`]; this type exists for protocol tests and
+/// first-contact bring-up only, and is deliberately not re-exported
+/// by the `ruxcp` facade.
 pub struct StubMemory {
     base: u32,
     data: Vec<u8>,

@@ -1,22 +1,38 @@
 //! The turnkey path through the `ruxcp` facade alone: build a slave
-//! over a stub memory region and serve it on a UDP or TCP address in
-//! a few lines, then upload known bytes as a master would.
+//! over a small segmented memory region and serve it on a UDP or TCP
+//! address in a few lines, then upload known bytes as a master would.
 
 use std::io::{Read, Write};
 use std::net::{TcpStream, UdpSocket};
 use std::time::Duration;
 
 use ruxcp::{
-    Accessor, Memory as _, PageAccess, PageSpec, SegmentedMemory, Slave, StubMemory, TcpServer,
-    UdpServer, frame,
+    Accessor, Memory as _, PageAccess, PageSpec, SegmentedMemory, Slave, TcpServer, UdpServer,
+    frame,
 };
 
+/// One segment with one RAM page holding four known bytes at 0x2000.
+fn known_bytes_memory() -> SegmentedMemory {
+    SegmentedMemory::builder()
+        .segment(
+            0,
+            0x2000,
+            4,
+            vec![PageSpec::initialized(
+                PageAccess::ReadWrite,
+                vec![0xCA, 0xFE, 0xBA, 0xBE],
+            )],
+        )
+        .build()
+        .unwrap()
+}
+
 #[tokio::test(flavor = "multi_thread")]
-async fn facade_serves_a_stub_slave_end_to_end() {
+async fn facade_serves_a_slave_end_to_end() {
     // The advertised few-liner:
     let server = UdpServer::bind("127.0.0.1:0").await.unwrap();
     let addr = server.local_addr().unwrap();
-    let slave = Slave::new(StubMemory::new(0x2000, vec![0xCA, 0xFE, 0xBA, 0xBE]));
+    let slave = Slave::new(known_bytes_memory());
     tokio::spawn(server.serve(slave));
 
     let master = UdpSocket::bind("127.0.0.1:0").unwrap();
@@ -41,10 +57,10 @@ async fn facade_serves_a_stub_slave_end_to_end() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn facade_serves_a_stub_slave_over_tcp_too() {
+async fn facade_serves_a_slave_over_tcp_too() {
     let server = TcpServer::bind("127.0.0.1:0").await.unwrap();
     let addr = server.local_addr().unwrap();
-    let slave = Slave::new(StubMemory::new(0x2000, vec![0xCA, 0xFE, 0xBA, 0xBE]));
+    let slave = Slave::new(known_bytes_memory());
     tokio::spawn(server.serve(slave));
 
     let mut master = TcpStream::connect(addr).unwrap();
