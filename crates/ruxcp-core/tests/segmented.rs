@@ -1,0 +1,208 @@
+//! ASAM segment/page memory model tests (ISSUE_0003, REQ_0003):
+//! segment declaration, address resolution, and reads through the
+//! active page — exercised directly and through the [`Slave`].
+
+use ruxcp_core::{LayoutError, Memory, OutOfRange, PageAccess, PageSpec, SegmentedMemory, Slave};
+
+/// Two segments with a gap between them:
+///   segment 0: 8 bytes at 0x0001_0000, RAM page initialized DE..44
+///   segment 1: 4 bytes at 0x0002_0000, ROM page initialized CA..BE
+fn two_segments() -> SegmentedMemory {
+    SegmentedMemory::builder()
+        .segment(
+            0,
+            0x0001_0000,
+            8,
+            vec![PageSpec::initialized(
+                PageAccess::ReadWrite,
+                vec![0xDE, 0xAD, 0xBE, 0xEF, 0x11, 0x22, 0x33, 0x44],
+            )],
+        )
+        .segment(
+            1,
+            0x0002_0000,
+            4,
+            vec![PageSpec::initialized(
+                PageAccess::ReadOnly,
+                vec![0xCA, 0xFE, 0xBA, 0xBE],
+            )],
+        )
+        .build()
+        .expect("valid layout")
+}
+
+#[test]
+fn reads_resolve_to_the_declaring_segments_active_page() {
+    let mem = two_segments();
+    let mut buf = [0u8; 4];
+    mem.read(0x0001_0000, &mut buf).unwrap();
+    assert_eq!(buf, [0xDE, 0xAD, 0xBE, 0xEF]);
+    mem.read(0x0001_0004, &mut buf).unwrap();
+    assert_eq!(buf, [0x11, 0x22, 0x33, 0x44]);
+    mem.read(0x0002_0000, &mut buf).unwrap();
+    assert_eq!(buf, [0xCA, 0xFE, 0xBA, 0xBE]);
+}
+
+#[test]
+fn blank_pages_read_back_zero_filled() {
+    let mem = SegmentedMemory::builder()
+        .segment(0, 0x1000, 4, vec![PageSpec::blank(PageAccess::ReadWrite)])
+        .build()
+        .unwrap();
+    let mut buf = [0xFFu8; 4];
+    mem.read(0x1000, &mut buf).unwrap();
+    assert_eq!(buf, [0, 0, 0, 0]);
+}
+
+#[test]
+fn reads_outside_any_segment_are_out_of_range() {
+    let mem = two_segments();
+    let mut buf = [0u8; 2];
+    // Below the first segment.
+    assert_eq!(mem.read(0x0000_FFFF, &mut buf), Err(OutOfRange));
+    // In the gap between the segments.
+    assert_eq!(mem.read(0x0001_8000, &mut buf), Err(OutOfRange));
+    // Above the last segment.
+    assert_eq!(mem.read(0x0002_0004, &mut buf), Err(OutOfRange));
+}
+
+#[test]
+fn reads_crossing_a_segment_boundary_are_out_of_range() {
+    let mem = two_segments();
+    let mut buf = [0u8; 4];
+    // Starts inside segment 0 but runs past its end.
+    assert_eq!(mem.read(0x0001_0006, &mut buf), Err(OutOfRange));
+    // Even between directly adjacent segments a single access must
+    // stay within one segment.
+    let adjacent = SegmentedMemory::builder()
+        .segment(0, 0x1000, 4, vec![PageSpec::blank(PageAccess::ReadWrite)])
+        .segment(1, 0x1004, 4, vec![PageSpec::blank(PageAccess::ReadWrite)])
+        .build()
+        .unwrap();
+    assert_eq!(adjacent.read(0x1002, &mut buf), Err(OutOfRange));
+}
+
+#[test]
+fn read_at_the_top_of_the_address_space_does_not_overflow() {
+    let mem = SegmentedMemory::builder()
+        .segment(
+            0,
+            0xFFFF_FFFC,
+            4,
+            vec![PageSpec::initialized(
+                PageAccess::ReadWrite,
+                vec![1, 2, 3, 4],
+            )],
+        )
+        .build()
+        .unwrap();
+    let mut buf = [0u8; 4];
+    mem.read(0xFFFF_FFFC, &mut buf).unwrap();
+    assert_eq!(buf, [1, 2, 3, 4]);
+    assert_eq!(mem.read(0xFFFF_FFFE, &mut buf), Err(OutOfRange));
+}
+
+#[test]
+fn layout_errors_reject_bad_segment_declarations() {
+    // Duplicate segment number.
+    let err = SegmentedMemory::builder()
+        .segment(3, 0x1000, 4, vec![PageSpec::blank(PageAccess::ReadWrite)])
+        .segment(3, 0x2000, 4, vec![PageSpec::blank(PageAccess::ReadWrite)])
+        .build()
+        .unwrap_err();
+    assert_eq!(err, LayoutError::DuplicateSegmentNumber { segment: 3 });
+
+    // Overlapping address ranges.
+    let err = SegmentedMemory::builder()
+        .segment(0, 0x1000, 8, vec![PageSpec::blank(PageAccess::ReadWrite)])
+        .segment(1, 0x1007, 4, vec![PageSpec::blank(PageAccess::ReadWrite)])
+        .build()
+        .unwrap_err();
+    assert_eq!(
+        err,
+        LayoutError::OverlappingSegments {
+            first: 0,
+            second: 1
+        }
+    );
+
+    // Segment running past the end of the 32-bit address space.
+    let err = SegmentedMemory::builder()
+        .segment(
+            0,
+            0xFFFF_FFFE,
+            4,
+            vec![PageSpec::blank(PageAccess::ReadWrite)],
+        )
+        .build()
+        .unwrap_err();
+    assert_eq!(err, LayoutError::AddressOverflow { segment: 0 });
+
+    // Zero-length segment.
+    let err = SegmentedMemory::builder()
+        .segment(0, 0x1000, 0, vec![PageSpec::blank(PageAccess::ReadWrite)])
+        .build()
+        .unwrap_err();
+    assert_eq!(err, LayoutError::ZeroLength { segment: 0 });
+
+    // Segment without pages.
+    let err = SegmentedMemory::builder()
+        .segment(0, 0x1000, 4, vec![])
+        .build()
+        .unwrap_err();
+    assert_eq!(err, LayoutError::NoPages { segment: 0 });
+
+    // Initial page contents not matching the segment length.
+    let err = SegmentedMemory::builder()
+        .segment(
+            0,
+            0x1000,
+            4,
+            vec![PageSpec::initialized(PageAccess::ReadWrite, vec![1, 2])],
+        )
+        .build()
+        .unwrap_err();
+    assert_eq!(
+        err,
+        LayoutError::PageContentsLengthMismatch {
+            segment: 0,
+            page: 0
+        }
+    );
+}
+
+#[test]
+fn the_first_declared_page_is_the_active_page() {
+    let mem = SegmentedMemory::builder()
+        .segment(
+            0,
+            0x1000,
+            2,
+            vec![
+                PageSpec::initialized(PageAccess::ReadWrite, vec![0xAA, 0xBB]),
+                PageSpec::initialized(PageAccess::ReadOnly, vec![0xCC, 0xDD]),
+            ],
+        )
+        .build()
+        .unwrap();
+    let mut buf = [0u8; 2];
+    mem.read(0x1000, &mut buf).unwrap();
+    assert_eq!(buf, [0xAA, 0xBB]);
+}
+
+#[test]
+fn slave_uploads_read_through_segmented_memory() {
+    let mut s = Slave::new(two_segments());
+    s.handle_command(&[0xFF, 0x00]);
+    // SET_MTA to segment 0's base, UPLOAD 4.
+    let resp = s.handle_command(&[0xF6, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00]);
+    assert_eq!(resp.as_deref(), Some(&[0xFF][..]));
+    let resp = s.handle_command(&[0xF5, 0x04]);
+    assert_eq!(resp.as_deref(), Some(&[0xFF, 0xDE, 0xAD, 0xBE, 0xEF][..]));
+    // SHORT_UPLOAD from segment 1.
+    let resp = s.handle_command(&[0xF4, 0x04, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00]);
+    assert_eq!(resp.as_deref(), Some(&[0xFF, 0xCA, 0xFE, 0xBA, 0xBE][..]));
+    // An UPLOAD spanning the gap after segment 1 is out of range.
+    let resp = s.handle_command(&[0xF4, 0x04, 0x00, 0x00, 0x02, 0x00, 0x02, 0x00]);
+    assert_eq!(resp.as_deref(), Some(&[0xFE, 0x22][..]));
+}

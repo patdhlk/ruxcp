@@ -5,9 +5,11 @@
 //! async — transports drive this from the outside.
 
 mod memory;
+mod segmented;
 mod slave;
 
 pub use memory::{Memory, OutOfRange, StubMemory};
+pub use segmented::{LayoutError, PageAccess, PageSpec, SegmentedMemory, SegmentedMemoryBuilder};
 pub use slave::Slave;
 
 /// XCP command PIDs handled by this slave.
