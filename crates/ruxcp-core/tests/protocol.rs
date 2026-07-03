@@ -84,6 +84,116 @@ fn get_status_reports_clean_session() {
     );
 }
 
+/// A connected slave over 8 known bytes at base address 0x0001_0000.
+fn connected_slave() -> Slave<StubMemory> {
+    let data = vec![0xDE, 0xAD, 0xBE, 0xEF, 0x11, 0x22, 0x33, 0x44];
+    let mut s = Slave::new(StubMemory::new(0x0001_0000, data));
+    s.handle_command(&[0xFF, 0x00]);
+    s
+}
+
+/// SET_MTA: PID, 2 reserved bytes, address extension, address u32 LE.
+fn set_mta(ext: u8, addr: u32) -> Vec<u8> {
+    let a = addr.to_le_bytes();
+    vec![0xF6, 0x00, 0x00, ext, a[0], a[1], a[2], a[3]]
+}
+
+/// SHORT_UPLOAD: PID, n, reserved, address extension, address u32 LE.
+fn short_upload(n: u8, ext: u8, addr: u32) -> Vec<u8> {
+    let a = addr.to_le_bytes();
+    vec![0xF4, n, 0x00, ext, a[0], a[1], a[2], a[3]]
+}
+
+#[test]
+fn set_mta_then_upload_returns_bytes_from_stub_memory() {
+    let mut s = connected_slave();
+    let resp = s.handle_command(&set_mta(0x00, 0x0001_0000));
+    assert_eq!(resp.as_deref(), Some(&[0xFF][..]));
+    let resp = s.handle_command(&[0xF5, 0x04]);
+    assert_eq!(resp.as_deref(), Some(&[0xFF, 0xDE, 0xAD, 0xBE, 0xEF][..]));
+}
+
+#[test]
+fn upload_advances_the_mta() {
+    let mut s = connected_slave();
+    s.handle_command(&set_mta(0x00, 0x0001_0000));
+    s.handle_command(&[0xF5, 0x04]);
+    let resp = s.handle_command(&[0xF5, 0x04]);
+    assert_eq!(resp.as_deref(), Some(&[0xFF, 0x11, 0x22, 0x33, 0x44][..]));
+}
+
+#[test]
+fn upload_past_the_region_end_is_out_of_range_and_leaves_mta_intact() {
+    let mut s = connected_slave();
+    s.handle_command(&set_mta(0x00, 0x0001_0006));
+    let resp = s.handle_command(&[0xF5, 0x04]);
+    assert_eq!(resp.as_deref(), Some(&[0xFE, 0x22][..]));
+    // MTA was not advanced by the failed upload.
+    let resp = s.handle_command(&[0xF5, 0x02]);
+    assert_eq!(resp.as_deref(), Some(&[0xFF, 0x33, 0x44][..]));
+}
+
+#[test]
+fn upload_below_the_region_base_is_out_of_range() {
+    let mut s = connected_slave();
+    s.handle_command(&set_mta(0x00, 0x0000_FFFF));
+    let resp = s.handle_command(&[0xF5, 0x01]);
+    assert_eq!(resp.as_deref(), Some(&[0xFE, 0x22][..]));
+}
+
+#[test]
+fn upload_larger_than_max_cto_payload_is_out_of_range() {
+    let mut s = connected_slave();
+    s.handle_command(&set_mta(0x00, 0x0001_0000));
+    // MAX_CTO is 8, so at most 7 data bytes fit after the RES PID.
+    let resp = s.handle_command(&[0xF5, 0x08]);
+    assert_eq!(resp.as_deref(), Some(&[0xFE, 0x22][..]));
+}
+
+#[test]
+fn set_mta_with_nonzero_address_extension_is_out_of_range() {
+    let mut s = connected_slave();
+    let resp = s.handle_command(&set_mta(0x01, 0x0001_0000));
+    assert_eq!(resp.as_deref(), Some(&[0xFE, 0x22][..]));
+}
+
+#[test]
+fn truncated_set_mta_and_upload_are_syntax_errors() {
+    let mut s = connected_slave();
+    let resp = s.handle_command(&[0xF6, 0x00, 0x00]);
+    assert_eq!(resp.as_deref(), Some(&[0xFE, 0x21][..]));
+    let resp = s.handle_command(&[0xF5]);
+    assert_eq!(resp.as_deref(), Some(&[0xFE, 0x21][..]));
+    let resp = s.handle_command(&[0xF4, 0x02, 0x00]);
+    assert_eq!(resp.as_deref(), Some(&[0xFE, 0x21][..]));
+}
+
+#[test]
+fn short_upload_reads_at_the_given_address() {
+    let mut s = connected_slave();
+    let resp = s.handle_command(&short_upload(0x03, 0x00, 0x0001_0002));
+    assert_eq!(resp.as_deref(), Some(&[0xFF, 0xBE, 0xEF, 0x11][..]));
+}
+
+#[test]
+fn short_upload_sets_the_mta_past_the_read_bytes() {
+    let mut s = connected_slave();
+    s.handle_command(&short_upload(0x02, 0x00, 0x0001_0000));
+    let resp = s.handle_command(&[0xF5, 0x02]);
+    assert_eq!(resp.as_deref(), Some(&[0xFF, 0xBE, 0xEF][..]));
+}
+
+#[test]
+fn short_upload_errors_mirror_upload_errors() {
+    let mut s = connected_slave();
+    let resp = s.handle_command(&short_upload(0x02, 0x01, 0x0001_0000));
+    assert_eq!(resp.as_deref(), Some(&[0xFE, 0x22][..]), "nonzero ext");
+    let resp = s.handle_command(&short_upload(0x02, 0x00, 0x0001_0007));
+    assert_eq!(resp.as_deref(), Some(&[0xFE, 0x22][..]), "past region end");
+    let resp = s.handle_command(&short_upload(0x08, 0x00, 0x0001_0000));
+    assert_eq!(resp.as_deref(), Some(&[0xFE, 0x22][..]), "exceeds MAX_CTO");
+}
+
 #[test]
 fn unknown_command_while_connected_is_err_cmd_unknown() {
     let mut s = slave();

@@ -14,10 +14,9 @@ pub const TRANSPORT_LAYER_VERSION: u8 = 0x01;
 /// Owns the session state (connected or not) and the memory transfer
 /// address; reads go through the [`Memory`] seam.
 pub struct Slave<M: Memory> {
-    // TODO(slice 3): read via SET_MTA/UPLOAD; allow goes away then.
-    #[allow(dead_code)]
     memory: M,
     connected: bool,
+    mta: u32,
 }
 
 impl<M: Memory> Slave<M> {
@@ -26,6 +25,7 @@ impl<M: Memory> Slave<M> {
         Self {
             memory,
             connected: false,
+            mta: 0,
         }
     }
 
@@ -46,6 +46,9 @@ impl<M: Memory> Slave<M> {
             cmd::CONNECT => self.connect(params),
             cmd::DISCONNECT => self.disconnect(),
             cmd::GET_STATUS => self.get_status(),
+            cmd::SET_MTA => self.set_mta(params),
+            cmd::UPLOAD => self.upload(params),
+            cmd::SHORT_UPLOAD => self.short_upload(params),
             _ => error(err::CMD_UNKNOWN),
         })
     }
@@ -82,6 +85,67 @@ impl<M: Memory> Slave<M> {
     fn disconnect(&mut self) -> Vec<u8> {
         self.connected = false;
         vec![PID_RES]
+    }
+
+    /// SET_MTA parameters: reserved, reserved, address extension,
+    /// address (u32 LE).
+    fn set_mta(&mut self, params: &[u8]) -> Vec<u8> {
+        let Some([_, _, ext, a0, a1, a2, a3]) = params.first_chunk() else {
+            return error(err::CMD_SYNTAX);
+        };
+        if *ext != 0 {
+            return error(err::OUT_OF_RANGE);
+        }
+        self.mta = u32::from_le_bytes([*a0, *a1, *a2, *a3]);
+        vec![PID_RES]
+    }
+
+    /// UPLOAD parameters: number of data elements to read at the MTA.
+    fn upload(&mut self, params: &[u8]) -> Vec<u8> {
+        let Some(&n) = params.first() else {
+            return error(err::CMD_SYNTAX);
+        };
+        match self.read_response(self.mta, n) {
+            Ok(resp) => {
+                self.mta = self.mta.wrapping_add(u32::from(n));
+                resp
+            }
+            Err(resp) => resp,
+        }
+    }
+
+    /// SHORT_UPLOAD parameters: number of data elements, reserved,
+    /// address extension, address (u32 LE). Sets the MTA past the
+    /// read bytes (equivalent to SET_MTA + UPLOAD).
+    fn short_upload(&mut self, params: &[u8]) -> Vec<u8> {
+        let Some([n, _, ext, a0, a1, a2, a3]) = params.first_chunk() else {
+            return error(err::CMD_SYNTAX);
+        };
+        if *ext != 0 {
+            return error(err::OUT_OF_RANGE);
+        }
+        let addr = u32::from_le_bytes([*a0, *a1, *a2, *a3]);
+        match self.read_response(addr, *n) {
+            Ok(resp) => {
+                self.mta = addr.wrapping_add(u32::from(*n));
+                resp
+            }
+            Err(resp) => resp,
+        }
+    }
+
+    /// Builds `RES + n data bytes` read at `addr`, or the ERR packet
+    /// if `n` overflows MAX_CTO or the read leaves the memory region.
+    fn read_response(&self, addr: u32, n: u8) -> Result<Vec<u8>, Vec<u8>> {
+        if usize::from(n) > usize::from(MAX_CTO) - 1 {
+            return Err(error(err::OUT_OF_RANGE));
+        }
+        let mut resp = vec![0u8; 1 + usize::from(n)];
+        resp[0] = PID_RES;
+        match self.memory.read(addr, &mut resp[1..]) {
+            Ok(()) => Ok(resp),
+            Err(_) => Err(error(err::OUT_OF_RANGE)),
+        }
     }
 }
 
