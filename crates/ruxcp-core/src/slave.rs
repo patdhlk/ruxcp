@@ -50,6 +50,7 @@ impl<M: Memory> Slave<M> {
             cmd::UPLOAD => self.upload(params),
             cmd::SHORT_UPLOAD => self.short_upload(params),
             cmd::DOWNLOAD => self.download(params),
+            cmd::MODIFY_BITS => self.modify_bits(params),
             _ => error(err::CMD_UNKNOWN),
         })
     }
@@ -154,6 +155,30 @@ impl<M: Memory> Slave<M> {
                 resp
             }
             Err(resp) => resp,
+        }
+    }
+
+    /// MODIFY_BITS parameters: shift value S, AND mask A (u16 LE),
+    /// XOR mask X (u16 LE). Per ASAM MCD-1 XCP, on the 32-bit word M
+    /// at the MTA (little-endian per COMM_MODE_BASIC):
+    /// `M = (M & !(A << S)) ^ (X << S)`. The MTA is not advanced.
+    fn modify_bits(&mut self, params: &[u8]) -> Vec<u8> {
+        let Some([s, a0, a1, x0, x1]) = params.first_chunk() else {
+            return error(err::CMD_SYNTAX);
+        };
+        // A shift of 32 or more pushes both masks out of the word.
+        if *s >= 32 {
+            return error(err::OUT_OF_RANGE);
+        }
+        let a = u32::from(u16::from_le_bytes([*a0, *a1])) << s;
+        let x = u32::from(u16::from_le_bytes([*x0, *x1])) << s;
+        let mut word = [0u8; 4];
+        if self.memory.read(self.mta, &mut word).is_err() {
+            return error(err::OUT_OF_RANGE);
+        }
+        let m = (u32::from_le_bytes(word) & !a) ^ x;
+        match self.write_response(self.mta, &m.to_le_bytes()) {
+            Ok(resp) | Err(resp) => resp,
         }
     }
 

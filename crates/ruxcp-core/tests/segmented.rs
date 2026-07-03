@@ -271,6 +271,18 @@ fn slave_download_crossing_a_segment_boundary_is_out_of_range() {
 }
 
 #[test]
+fn slave_modify_bits_on_a_rom_page_is_err_write_protected() {
+    let mut s = Slave::new(two_segments());
+    s.handle_command(&[0xFF, 0x00]);
+    s.handle_command(&[0xF6, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00]);
+    let resp = s.handle_command(&[0xEC, 0x00, 0xFF, 0xFF, 0xFF, 0xFF]);
+    assert_eq!(resp.as_deref(), Some(&[0xFE, 0x30][..]));
+    // The reference page is untouched.
+    let resp = s.handle_command(&[0xF5, 0x04]);
+    assert_eq!(resp.as_deref(), Some(&[0xFF, 0xCA, 0xFE, 0xBA, 0xBE][..]));
+}
+
+#[test]
 fn slave_uploads_read_through_segmented_memory() {
     let mut s = Slave::new(two_segments());
     s.handle_command(&[0xFF, 0x00]);

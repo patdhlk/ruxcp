@@ -243,6 +243,47 @@ fn truncated_download_is_a_syntax_error() {
 }
 
 #[test]
+fn modify_bits_applies_shifted_masks_to_the_word_at_mta() {
+    let mut s = connected_slave();
+    s.handle_command(&set_mta(0x00, 0x0001_0000));
+    // The 32-bit LE word at the MTA is 0xEFBEADDE. With S=8,
+    // AND=0x00FF, XOR=0x0012: A=0x0000FF00, X=0x00001200 and
+    // M = (M & !A) ^ X = 0xEFBE12DE.
+    let resp = s.handle_command(&[0xEC, 0x08, 0xFF, 0x00, 0x12, 0x00]);
+    assert_eq!(resp.as_deref(), Some(&[0xFF][..]));
+    // The MTA is unchanged: UPLOAD reads the modified word itself.
+    let resp = s.handle_command(&[0xF5, 0x04]);
+    assert_eq!(resp.as_deref(), Some(&[0xFF, 0xDE, 0x12, 0xBE, 0xEF][..]));
+}
+
+#[test]
+fn modify_bits_word_leaving_the_region_is_out_of_range() {
+    let mut s = connected_slave();
+    s.handle_command(&set_mta(0x00, 0x0001_0006));
+    let resp = s.handle_command(&[0xEC, 0x00, 0xFF, 0xFF, 0x00, 0x00]);
+    assert_eq!(resp.as_deref(), Some(&[0xFE, 0x22][..]));
+}
+
+#[test]
+fn modify_bits_shift_wider_than_the_word_is_out_of_range() {
+    let mut s = connected_slave();
+    s.handle_command(&set_mta(0x00, 0x0001_0000));
+    let resp = s.handle_command(&[0xEC, 0x20, 0xFF, 0xFF, 0x00, 0x00]);
+    assert_eq!(resp.as_deref(), Some(&[0xFE, 0x22][..]));
+    // Nothing was modified.
+    let resp = s.handle_command(&[0xF5, 0x04]);
+    assert_eq!(resp.as_deref(), Some(&[0xFF, 0xDE, 0xAD, 0xBE, 0xEF][..]));
+}
+
+#[test]
+fn truncated_modify_bits_is_a_syntax_error() {
+    let mut s = connected_slave();
+    s.handle_command(&set_mta(0x00, 0x0001_0000));
+    let resp = s.handle_command(&[0xEC, 0x00, 0xFF, 0xFF]);
+    assert_eq!(resp.as_deref(), Some(&[0xFE, 0x21][..]));
+}
+
+#[test]
 fn unknown_command_while_connected_is_err_cmd_unknown() {
     let mut s = slave();
     s.handle_command(&[0xFF, 0x00]);

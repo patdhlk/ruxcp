@@ -21,6 +21,7 @@ pub mod cmd {
     pub const UPLOAD: u8 = 0xF5;
     pub const SHORT_UPLOAD: u8 = 0xF4;
     pub const DOWNLOAD: u8 = 0xF0;
+    pub const MODIFY_BITS: u8 = 0xEC;
 }
 
 /// Packet identifier of a positive response (RES).
