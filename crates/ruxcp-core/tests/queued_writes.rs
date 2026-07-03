@@ -172,6 +172,104 @@ fn modify_bits_masks_the_pending_word_and_queues_the_resolved_bytes() {
     assert_eq!(ecu4(&s, 0x1000), [0xDE, 0x12, 0xBE, 0xEF]);
 }
 
+// --- Page-switch interaction: pinned targets, immediate PAG ops ------
+
+/// One segment (number 2) with two RAM pages: page 0 = 0x10.., page
+/// 1 = 0x50.. — both writable so the XCP selector may switch freely.
+fn two_ram_pages() -> Slave<SegmentedMemory> {
+    let memory = SegmentedMemory::builder()
+        .segment(
+            2,
+            0x1000,
+            4,
+            vec![
+                PageSpec::initialized(PageAccess::ReadWrite, vec![0x10, 0x11, 0x12, 0x13]),
+                PageSpec::initialized(PageAccess::ReadWrite, vec![0x50, 0x51, 0x52, 0x53]),
+            ],
+        )
+        .build()
+        .unwrap();
+    let mut s = Slave::with_events(memory, vec![EventChannel::new(0, "step")]);
+    s.handle_command(&[0xFF, 0x00]);
+    s
+}
+
+#[test]
+fn pending_writes_stay_bound_to_the_page_resolved_at_enqueue() {
+    let mut s = two_ram_pages();
+    // DOWNLOAD while XCP access points at page 0: the write is
+    // pinned to (segment 2, page 0).
+    s.handle_command(&set_mta(0x1000));
+    assert_eq!(
+        s.handle_command(&[0xF0, 0x02, 0xAA, 0xBB]).as_deref(),
+        Some(RES)
+    );
+    // Page switching stays immediate (session state, not measured
+    // data): SET_CAL_PAGE XCP -> page 1 answers RES and GET_CAL_PAGE
+    // reflects it right away, pending write or not.
+    assert_eq!(
+        s.handle_command(&[0xEB, 0x02, 0x02, 0x01]).as_deref(),
+        Some(RES)
+    );
+    assert_eq!(
+        s.handle_command(&[0xEA, 0x02, 0x02]).as_deref(),
+        Some(&[0xFF, 0x00, 0x00, 0x01][..])
+    );
+    // UPLOAD now reads page 1 — pristine, no overlay from the write
+    // pinned to page 0.
+    let resp = s.handle_command(&short_upload(4, 0x1000));
+    assert_eq!(resp.as_deref(), Some(&[0xFF, 0x50, 0x51, 0x52, 0x53][..]));
+    // The sync point applies the write to the page it targeted...
+    assert_eq!(s.apply_pending_writes(), 1);
+    // ...visible to the ECU side (still on page 0)...
+    assert_eq!(ecu4(&s, 0x1000), [0xAA, 0xBB, 0x12, 0x13]);
+    // ...and to XCP after switching back; page 1 stayed untouched.
+    let resp = s.handle_command(&short_upload(4, 0x1000));
+    assert_eq!(resp.as_deref(), Some(&[0xFF, 0x50, 0x51, 0x52, 0x53][..]));
+    assert_eq!(
+        s.handle_command(&[0xEB, 0x02, 0x02, 0x00]).as_deref(),
+        Some(RES)
+    );
+    let resp = s.handle_command(&short_upload(4, 0x1000));
+    assert_eq!(resp.as_deref(), Some(&[0xFF, 0xAA, 0xBB, 0x12, 0x13][..]));
+}
+
+#[test]
+fn switching_back_to_the_pinned_page_shows_the_overlay_again() {
+    let mut s = two_ram_pages();
+    s.handle_command(&set_mta(0x1000));
+    s.handle_command(&[0xF0, 0x02, 0xAA, 0xBB]);
+    // Away and back before any sync point: the pending write is
+    // visible again — it still targets this page.
+    s.handle_command(&[0xEB, 0x02, 0x02, 0x01]);
+    s.handle_command(&[0xEB, 0x02, 0x02, 0x00]);
+    let resp = s.handle_command(&short_upload(4, 0x1000));
+    assert_eq!(resp.as_deref(), Some(&[0xFF, 0xAA, 0xBB, 0x12, 0x13][..]));
+}
+
+#[test]
+fn copy_cal_page_stays_immediate_and_pending_writes_apply_after_it() {
+    let mut s = two_ram_pages();
+    // Queue a DOWNLOAD against page 0.
+    s.handle_command(&set_mta(0x1001));
+    s.handle_command(&[0xF0, 0x01, 0xEE]);
+    // COPY_CAL_PAGE page 1 -> page 0 applies immediately (it is
+    // configuration, not a queued calibration write): the ECU side
+    // sees the copy at once, without a sync point.
+    assert_eq!(
+        s.handle_command(&[0xE4, 0x02, 0x01, 0x02, 0x00]).as_deref(),
+        Some(RES)
+    );
+    assert_eq!(ecu4(&s, 0x1000), [0x50, 0x51, 0x52, 0x53]);
+    // The master's view: copied page with the pending byte on top.
+    let resp = s.handle_command(&short_upload(4, 0x1000));
+    assert_eq!(resp.as_deref(), Some(&[0xFF, 0x50, 0xEE, 0x52, 0x53][..]));
+    // The sync point lands the queued write over the copy (FIFO:
+    // immediate ops first, queued writes at the sync point).
+    assert_eq!(s.apply_pending_writes(), 1);
+    assert_eq!(ecu4(&s, 0x1000), [0x50, 0xEE, 0x52, 0x53]);
+}
+
 // --- Failing writes still ERR at command time ------------------------
 
 #[test]
