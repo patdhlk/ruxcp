@@ -27,6 +27,189 @@ impl EventChannel {
     }
 }
 
+/// Transfer direction of a DAQ list. The data model carries this so
+/// STIM can land later without reshaping it (ISSUE_0005), but only
+/// [`Direction::Daq`] is accepted — STIM is not advertised.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Direction {
+    /// Slave → master (measurement).
+    #[default]
+    Daq,
+    /// Master → slave (stimulation) — carried, never accepted yet.
+    Stim,
+}
+
+/// Ceiling for ALLOC_DAQ: more lists than ODT PIDs could ever serve.
+pub(crate) const MAX_DAQ_LISTS: u16 = 252;
+/// Ceiling for the sum of all ODTs: absolute PIDs are one byte and
+/// 0xFC..=0xFF are reserved for RES/ERR/EV/SERV, leaving 0x00..=0xFB.
+pub(crate) const MAX_TOTAL_ODTS: usize = 252;
+/// Ceiling for ALLOC_ODT_ENTRY: with MAX_DTO = 8 an ODT carries at
+/// most 7 payload bytes, and a written entry is at least one byte.
+pub(crate) const MAX_ODT_ENTRIES: usize = 7;
+
+/// One DAQ element: `size` bytes at virtual address `addr`. Freshly
+/// allocated entries have size 0 (skipped) until WRITE_DAQ fills them.
+#[derive(Debug, Clone, Copy, Default)]
+// Read once the sampling slice lands; expect forces this marker out.
+#[expect(dead_code)]
+pub(crate) struct OdtEntry {
+    pub(crate) addr: u32,
+    pub(crate) size: u8,
+}
+
+/// One object descriptor table: the entries sampled into one DTO.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Odt {
+    pub(crate) entries: Vec<OdtEntry>,
+}
+
+/// One dynamically allocated DAQ list and its transfer mode.
+#[derive(Debug, Clone)]
+// Read once the mode/sampling slices land; expect forces this out.
+#[expect(dead_code)]
+pub(crate) struct DaqList {
+    pub(crate) odts: Vec<Odt>,
+    pub(crate) direction: Direction,
+    /// SET_DAQ_LIST_MODE assigned event channel; `None` until set.
+    pub(crate) event: Option<u16>,
+    pub(crate) timestamped: bool,
+    pub(crate) prescaler: u8,
+    pub(crate) priority: u8,
+    pub(crate) running: bool,
+    pub(crate) selected: bool,
+    /// Triggers seen since the list last sampled (prescaler counter).
+    pub(crate) triggers_seen: u8,
+}
+
+impl Default for DaqList {
+    fn default() -> Self {
+        Self {
+            odts: Vec::new(),
+            direction: Direction::default(),
+            event: None,
+            timestamped: false,
+            prescaler: 1,
+            priority: 0,
+            running: false,
+            selected: false,
+            triggers_seen: 0,
+        }
+    }
+}
+
+/// A DAQ configuration command failed; the command handlers map the
+/// variants to XCP error codes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DaqError {
+    /// The strict allocation sequence was violated (`ERR_SEQUENCE`).
+    Sequence,
+    /// A referenced list/ODT/entry/event does not exist
+    /// (`ERR_OUT_OF_RANGE`).
+    OutOfRange,
+    /// The requested allocation exceeds the slave's limits
+    /// (`ERR_MEMORY_OVERFLOW`); the configuration is invalid until
+    /// the next FREE_DAQ.
+    MemoryOverflow,
+}
+
+/// Where the master is in the strict dynamic allocation sequence
+/// FREE_DAQ → ALLOC_DAQ → ALLOC_ODT* → ALLOC_ODT_ENTRY* (ADR_0008).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum AllocState {
+    /// Nothing allocated / configuration invalidated: only FREE_DAQ
+    /// is accepted.
+    #[default]
+    Undefined,
+    Freed,
+    DaqsAllocated,
+    OdtsAllocated,
+    EntriesAllocated,
+}
+
+/// The DAQ processor: allocation state and the allocated lists.
+#[derive(Debug, Default)]
+pub(crate) struct DaqEngine {
+    state: AllocState,
+    pub(crate) lists: Vec<DaqList>,
+}
+
+impl DaqEngine {
+    /// FREE_DAQ: drops the whole configuration; always allowed.
+    pub(crate) fn free(&mut self) {
+        self.lists.clear();
+        self.state = AllocState::Freed;
+    }
+
+    /// ALLOC_DAQ: allocates `count` empty DAQ lists.
+    pub(crate) fn alloc_daq(&mut self, count: u16) -> Result<(), DaqError> {
+        if self.state != AllocState::Freed {
+            return Err(DaqError::Sequence);
+        }
+        if count > MAX_DAQ_LISTS {
+            return Err(self.overflow());
+        }
+        self.lists = vec![DaqList::default(); usize::from(count)];
+        self.state = AllocState::DaqsAllocated;
+        Ok(())
+    }
+
+    /// ALLOC_ODT: appends `count` empty ODTs to list `daq`.
+    pub(crate) fn alloc_odt(&mut self, daq: u16, count: u8) -> Result<(), DaqError> {
+        if !matches!(
+            self.state,
+            AllocState::DaqsAllocated | AllocState::OdtsAllocated
+        ) {
+            return Err(DaqError::Sequence);
+        }
+        let total: usize = self.lists.iter().map(|l| l.odts.len()).sum();
+        let list = self
+            .lists
+            .get_mut(usize::from(daq))
+            .ok_or(DaqError::OutOfRange)?;
+        if total + usize::from(count) > MAX_TOTAL_ODTS {
+            return Err(self.overflow());
+        }
+        list.odts
+            .extend(core::iter::repeat_n(Odt::default(), usize::from(count)));
+        self.state = AllocState::OdtsAllocated;
+        Ok(())
+    }
+
+    /// ALLOC_ODT_ENTRY: appends `count` blank entries to ODT `odt` of
+    /// list `daq`.
+    pub(crate) fn alloc_odt_entry(&mut self, daq: u16, odt: u8, count: u8) -> Result<(), DaqError> {
+        if !matches!(
+            self.state,
+            AllocState::OdtsAllocated | AllocState::EntriesAllocated
+        ) {
+            return Err(DaqError::Sequence);
+        }
+        let odt = self
+            .lists
+            .get_mut(usize::from(daq))
+            .and_then(|l| l.odts.get_mut(usize::from(odt)))
+            .ok_or(DaqError::OutOfRange)?;
+        if odt.entries.len() + usize::from(count) > MAX_ODT_ENTRIES {
+            return Err(self.overflow());
+        }
+        odt.entries.extend(core::iter::repeat_n(
+            OdtEntry::default(),
+            usize::from(count),
+        ));
+        self.state = AllocState::EntriesAllocated;
+        Ok(())
+    }
+
+    /// Invalidates the configuration (spec: after ERR_MEMORY_OVERFLOW
+    /// the whole DAQ configuration is invalid until FREE_DAQ).
+    fn overflow(&mut self) -> DaqError {
+        self.lists.clear();
+        self.state = AllocState::Undefined;
+        DaqError::MemoryOverflow
+    }
+}
+
 /// [`crate::Slave::trigger_event`] was called with an event channel
 /// number the vECU never declared.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -77,3 +77,189 @@ fn a_slave_without_declared_events_rejects_every_trigger() {
     let mut s = Slave::new(StubMemory::new(0x1000, vec![0u8; 4]));
     assert!(s.trigger_event(0, 1).is_err());
 }
+
+// --- Slice 2: dynamic allocation state machine (ADR_0008) -----------
+
+const RES: &[u8] = &[0xFF];
+const ERR_SEQUENCE: &[u8] = &[0xFE, 0x29];
+const ERR_OUT_OF_RANGE: &[u8] = &[0xFE, 0x22];
+const ERR_MEMORY_OVERFLOW: &[u8] = &[0xFE, 0x30];
+
+fn free_daq() -> Vec<u8> {
+    vec![0xD6]
+}
+fn alloc_daq(count: u16) -> Vec<u8> {
+    let [c0, c1] = count.to_le_bytes();
+    vec![0xD5, 0x00, c0, c1]
+}
+fn alloc_odt(daq: u16, count: u8) -> Vec<u8> {
+    let [d0, d1] = daq.to_le_bytes();
+    vec![0xD4, 0x00, d0, d1, count]
+}
+fn alloc_odt_entry(daq: u16, odt: u8, count: u8) -> Vec<u8> {
+    let [d0, d1] = daq.to_le_bytes();
+    vec![0xD3, 0x00, d0, d1, odt, count]
+}
+
+#[test]
+fn the_full_allocation_sequence_succeeds() {
+    let mut s = slave_with_events();
+    assert_eq!(s.handle_command(&free_daq()).as_deref(), Some(RES));
+    assert_eq!(s.handle_command(&alloc_daq(2)).as_deref(), Some(RES));
+    assert_eq!(s.handle_command(&alloc_odt(0, 2)).as_deref(), Some(RES));
+    assert_eq!(s.handle_command(&alloc_odt(1, 1)).as_deref(), Some(RES));
+    assert_eq!(
+        s.handle_command(&alloc_odt_entry(0, 0, 2)).as_deref(),
+        Some(RES)
+    );
+    assert_eq!(
+        s.handle_command(&alloc_odt_entry(0, 1, 1)).as_deref(),
+        Some(RES)
+    );
+    assert_eq!(
+        s.handle_command(&alloc_odt_entry(1, 0, 1)).as_deref(),
+        Some(RES)
+    );
+}
+
+#[test]
+fn allocation_out_of_sequence_is_err_sequence() {
+    // ALLOC_DAQ before any FREE_DAQ.
+    let mut s = slave_with_events();
+    assert_eq!(
+        s.handle_command(&alloc_daq(1)).as_deref(),
+        Some(ERR_SEQUENCE)
+    );
+
+    // ALLOC_ODT directly after FREE_DAQ.
+    s.handle_command(&free_daq());
+    assert_eq!(
+        s.handle_command(&alloc_odt(0, 1)).as_deref(),
+        Some(ERR_SEQUENCE)
+    );
+
+    // ALLOC_ODT_ENTRY directly after ALLOC_DAQ.
+    s.handle_command(&free_daq());
+    s.handle_command(&alloc_daq(1));
+    assert_eq!(
+        s.handle_command(&alloc_odt_entry(0, 0, 1)).as_deref(),
+        Some(ERR_SEQUENCE)
+    );
+
+    // ALLOC_DAQ twice in a row.
+    assert_eq!(
+        s.handle_command(&alloc_daq(1)).as_deref(),
+        Some(ERR_SEQUENCE)
+    );
+}
+
+#[test]
+fn alloc_odt_after_entry_allocation_began_is_err_sequence() {
+    // Once ALLOC_ODT_ENTRY started, the ODT allocation phase is over.
+    let mut s = slave_with_events();
+    s.handle_command(&free_daq());
+    s.handle_command(&alloc_daq(2));
+    s.handle_command(&alloc_odt(0, 1));
+    s.handle_command(&alloc_odt_entry(0, 0, 1));
+    assert_eq!(
+        s.handle_command(&alloc_odt(1, 1)).as_deref(),
+        Some(ERR_SEQUENCE)
+    );
+}
+
+#[test]
+fn free_daq_is_always_allowed_and_restarts_the_sequence() {
+    let mut s = slave_with_events();
+    assert_eq!(s.handle_command(&free_daq()).as_deref(), Some(RES));
+    s.handle_command(&alloc_daq(1));
+    s.handle_command(&alloc_odt(0, 1));
+    s.handle_command(&alloc_odt_entry(0, 0, 1));
+    assert_eq!(s.handle_command(&free_daq()).as_deref(), Some(RES));
+    // The old allocation is gone: list 0 no longer exists.
+    s.handle_command(&alloc_daq(1));
+    assert_eq!(
+        s.handle_command(&alloc_odt(1, 1)).as_deref(),
+        Some(ERR_OUT_OF_RANGE)
+    );
+    assert_eq!(s.handle_command(&alloc_odt(0, 1)).as_deref(), Some(RES));
+}
+
+#[test]
+fn allocating_for_undeclared_lists_or_odts_is_out_of_range() {
+    let mut s = slave_with_events();
+    s.handle_command(&free_daq());
+    s.handle_command(&alloc_daq(1));
+    assert_eq!(
+        s.handle_command(&alloc_odt(1, 1)).as_deref(),
+        Some(ERR_OUT_OF_RANGE)
+    );
+    s.handle_command(&alloc_odt(0, 1));
+    assert_eq!(
+        s.handle_command(&alloc_odt_entry(0, 1, 1)).as_deref(),
+        Some(ERR_OUT_OF_RANGE)
+    );
+    assert_eq!(
+        s.handle_command(&alloc_odt_entry(1, 0, 1)).as_deref(),
+        Some(ERR_OUT_OF_RANGE)
+    );
+}
+
+#[test]
+fn allocation_beyond_the_limits_is_memory_overflow() {
+    // More DAQ lists than the slave will ever hand out PIDs for.
+    let mut s = slave_with_events();
+    s.handle_command(&free_daq());
+    assert_eq!(
+        s.handle_command(&alloc_daq(0xFFFF)).as_deref(),
+        Some(ERR_MEMORY_OVERFLOW)
+    );
+
+    // More total ODTs than the absolute PID space (252) allows.
+    s.handle_command(&free_daq());
+    s.handle_command(&alloc_daq(2));
+    s.handle_command(&alloc_odt(0, 200));
+    assert_eq!(
+        s.handle_command(&alloc_odt(1, 53)).as_deref(),
+        Some(ERR_MEMORY_OVERFLOW)
+    );
+
+    // More entries than could ever fit one ODT of a MAX_DTO packet.
+    s.handle_command(&free_daq());
+    s.handle_command(&alloc_daq(1));
+    s.handle_command(&alloc_odt(0, 1));
+    assert_eq!(
+        s.handle_command(&alloc_odt_entry(0, 0, 8)).as_deref(),
+        Some(ERR_MEMORY_OVERFLOW)
+    );
+}
+
+#[test]
+fn after_memory_overflow_the_configuration_needs_a_fresh_free_daq() {
+    let mut s = slave_with_events();
+    s.handle_command(&free_daq());
+    assert_eq!(
+        s.handle_command(&alloc_daq(0xFFFF)).as_deref(),
+        Some(ERR_MEMORY_OVERFLOW)
+    );
+    // The whole configuration is invalid until FREE_DAQ.
+    assert_eq!(
+        s.handle_command(&alloc_daq(1)).as_deref(),
+        Some(ERR_SEQUENCE)
+    );
+    s.handle_command(&free_daq());
+    assert_eq!(s.handle_command(&alloc_daq(1)).as_deref(), Some(RES));
+}
+
+#[test]
+fn truncated_allocation_commands_are_syntax_errors() {
+    let mut s = slave_with_events();
+    s.handle_command(&free_daq());
+    for cmd in [&[0xD5u8, 0x00][..], &[0xD4, 0x00, 0x00][..], &[0xD3][..]] {
+        assert_eq!(
+            s.handle_command(cmd).as_deref(),
+            Some(&[0xFE, 0x21][..]),
+            "cmd {:#04x?}",
+            cmd[0]
+        );
+    }
+}

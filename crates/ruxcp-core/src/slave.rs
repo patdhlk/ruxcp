@@ -1,4 +1,4 @@
-use crate::daq::{EventChannel, UnknownEvent};
+use crate::daq::{DaqEngine, DaqError, EventChannel, UnknownEvent};
 use crate::{Accessor, Memory, PID_ERR, PID_RES, PageError, WriteError, cmd, err};
 
 /// SET_CAL_PAGE / GET_CAL_PAGE mode bit: the ECU-access selector.
@@ -34,6 +34,7 @@ pub struct Slave<M: Memory> {
     /// vECU via [`Self::trigger_event`] or [`Self::set_sim_time`] —
     /// GET_DAQ_CLOCK reports this; 0 before any time arrived.
     sim_time: u32,
+    daq: DaqEngine,
 }
 
 impl<M: Memory> Slave<M> {
@@ -52,6 +53,7 @@ impl<M: Memory> Slave<M> {
             mta: 0,
             events,
             sim_time: 0,
+            daq: DaqEngine::default(),
         }
     }
 
@@ -121,6 +123,10 @@ impl<M: Memory> Slave<M> {
             cmd::GET_SEGMENT_INFO => self.get_segment_info(params),
             cmd::COPY_CAL_PAGE => self.copy_cal_page(params),
             cmd::GET_DAQ_CLOCK => self.get_daq_clock(),
+            cmd::FREE_DAQ => self.free_daq(),
+            cmd::ALLOC_DAQ => self.alloc_daq(params),
+            cmd::ALLOC_ODT => self.alloc_odt(params),
+            cmd::ALLOC_ODT_ENTRY => self.alloc_odt_entry(params),
             _ => error(err::CMD_UNKNOWN),
         })
     }
@@ -357,6 +363,42 @@ impl<M: Memory> Slave<M> {
         vec![PID_RES, 0x00, 0x00, 0x00, t0, t1, t2, t3]
     }
 
+    /// FREE_DAQ: drops the dynamic DAQ configuration (always allowed;
+    /// restarts the strict allocation sequence).
+    fn free_daq(&mut self) -> Vec<u8> {
+        self.daq.free();
+        vec![PID_RES]
+    }
+
+    /// ALLOC_DAQ parameters: reserved, DAQ_COUNT (u16 LE).
+    fn alloc_daq(&mut self, params: &[u8]) -> Vec<u8> {
+        let Some([_, c0, c1]) = params.first_chunk() else {
+            return error(err::CMD_SYNTAX);
+        };
+        daq_result(self.daq.alloc_daq(u16::from_le_bytes([*c0, *c1])))
+    }
+
+    /// ALLOC_ODT parameters: reserved, DAQ list number (u16 LE),
+    /// ODT_COUNT.
+    fn alloc_odt(&mut self, params: &[u8]) -> Vec<u8> {
+        let Some([_, d0, d1, count]) = params.first_chunk() else {
+            return error(err::CMD_SYNTAX);
+        };
+        daq_result(self.daq.alloc_odt(u16::from_le_bytes([*d0, *d1]), *count))
+    }
+
+    /// ALLOC_ODT_ENTRY parameters: reserved, DAQ list number (u16
+    /// LE), ODT number, ODT_ENTRIES_COUNT.
+    fn alloc_odt_entry(&mut self, params: &[u8]) -> Vec<u8> {
+        let Some([_, d0, d1, odt, count]) = params.first_chunk() else {
+            return error(err::CMD_SYNTAX);
+        };
+        daq_result(
+            self.daq
+                .alloc_odt_entry(u16::from_le_bytes([*d0, *d1]), *odt, *count),
+        )
+    }
+
     /// Builds `RES + n data bytes` read at `addr`, or the ERR packet
     /// if `n` overflows MAX_CTO or the read leaves the memory region.
     fn read_response(&self, addr: u32, n: u8) -> Result<Vec<u8>, Vec<u8>> {
@@ -384,6 +426,17 @@ impl<M: Memory> Slave<M> {
 
 fn error(code: u8) -> Vec<u8> {
     vec![PID_ERR, code]
+}
+
+/// The RES packet for a successful DAQ configuration command, or the
+/// ERR packet for a failed one.
+fn daq_result(result: Result<(), DaqError>) -> Vec<u8> {
+    match result {
+        Ok(()) => vec![PID_RES],
+        Err(DaqError::Sequence) => error(err::SEQUENCE),
+        Err(DaqError::OutOfRange) => error(err::OUT_OF_RANGE),
+        Err(DaqError::MemoryOverflow) => error(err::MEMORY_OVERFLOW),
+    }
 }
 
 /// The ERR packet for a failed calibration page operation.

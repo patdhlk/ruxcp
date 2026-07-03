@@ -9,7 +9,7 @@ mod memory;
 mod segmented;
 mod slave;
 
-pub use daq::{EventChannel, UnknownEvent};
+pub use daq::{Direction, EventChannel, UnknownEvent};
 pub use memory::{Accessor, Memory, OutOfRange, PageError, SegmentInfo, StubMemory, WriteError};
 pub use segmented::{LayoutError, PageAccess, PageSpec, SegmentedMemory, SegmentedMemoryBuilder};
 pub use slave::Slave;
@@ -31,6 +31,10 @@ pub mod cmd {
     pub const GET_SEGMENT_INFO: u8 = 0xE8;
     pub const COPY_CAL_PAGE: u8 = 0xE4;
     pub const GET_DAQ_CLOCK: u8 = 0xDC;
+    pub const FREE_DAQ: u8 = 0xD6;
+    pub const ALLOC_DAQ: u8 = 0xD5;
+    pub const ALLOC_ODT: u8 = 0xD4;
+    pub const ALLOC_ODT_ENTRY: u8 = 0xD3;
 }
 
 /// Packet identifier of a positive response (RES).
@@ -48,4 +52,5 @@ pub mod err {
     pub const MODE_NOT_VALID: u8 = 0x27;
     pub const SEGMENT_NOT_VALID: u8 = 0x28;
     pub const SEQUENCE: u8 = 0x29;
+    pub const MEMORY_OVERFLOW: u8 = 0x30;
 }
