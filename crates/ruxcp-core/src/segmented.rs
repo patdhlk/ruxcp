@@ -2,13 +2,13 @@
 //!
 //! The 32-bit virtual address space (address extension 0) is organized
 //! as declared segments; each segment owns N pages, byte buffers of
-//! the segment's length with a per-page access permission. One page
-//! per segment is active and serves all accesses — ISSUE_0004 splits
-//! that single selector into independent ECU-access and XCP-access
-//! selectors, which is why "which page serves this access" lives in
-//! one place ([`Segment::active_page`]).
+//! the segment's length with a per-page access permission. Each
+//! segment tracks independent ECU-access and XCP-access active-page
+//! selectors (ADR_0004): the XCP command path resolves through the
+//! XCP selector (the [`Memory`] impl), the vECU binding through the
+//! ECU selector ([`SegmentedMemory::ecu_read`]).
 
-use crate::memory::{Memory, OutOfRange, WriteError};
+use crate::memory::{Accessor, Memory, OutOfRange, PageError, WriteError};
 
 /// Access permission of one calibration page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,27 +102,39 @@ struct Page {
     data: Vec<u8>,
 }
 
-/// One ASAM segment: an address container with N pages.
+/// One ASAM segment: an address container with N pages and one
+/// active-page selector per accessor.
 #[derive(Debug)]
 struct Segment {
+    /// The declared ASAM segment number (PAG commands address
+    /// segments by this, not by declaration order).
+    number: u8,
     base: u32,
     length: u32,
     pages: Vec<Page>,
-    /// Index of the page serving accesses. A single selector for now;
-    /// ISSUE_0004 splits it into ECU-access and XCP-access selectors.
-    active: usize,
+    /// Index of the page serving ECU-side (vECU binding) accesses.
+    ecu_page: usize,
+    /// Index of the page serving XCP-side (command path) accesses.
+    xcp_page: usize,
 }
 
 impl Segment {
-    /// The page serving this access. ISSUE_0004 parameterizes this by
-    /// accessor (ECU vs XCP) — keep every access resolution routed
-    /// through here.
-    fn active_page(&self) -> &Page {
-        &self.pages[self.active]
+    fn selector(&self, accessor: Accessor) -> usize {
+        match accessor {
+            Accessor::Ecu => self.ecu_page,
+            Accessor::Xcp => self.xcp_page,
+        }
     }
 
-    fn active_page_mut(&mut self) -> &mut Page {
-        &mut self.pages[self.active]
+    /// The page serving an access by `accessor` — every access
+    /// resolution routes through here.
+    fn active_page(&self, accessor: Accessor) -> &Page {
+        &self.pages[self.selector(accessor)]
+    }
+
+    fn active_page_mut(&mut self, accessor: Accessor) -> &mut Page {
+        let i = self.selector(accessor);
+        &mut self.pages[i]
     }
 }
 
@@ -154,19 +166,49 @@ impl SegmentedMemory {
         }
         Err(OutOfRange)
     }
-}
 
-impl Memory for SegmentedMemory {
-    fn read(&self, addr: u32, buf: &mut [u8]) -> Result<(), OutOfRange> {
+    /// Reads through the active page of the given accessor.
+    fn read_via(&self, accessor: Accessor, addr: u32, buf: &mut [u8]) -> Result<(), OutOfRange> {
         let (i, offset) = self.resolve(addr, buf.len())?;
-        let data = &self.segments[i].active_page().data;
+        let data = &self.segments[i].active_page(accessor).data;
         buf.copy_from_slice(&data[offset..offset + buf.len()]);
         Ok(())
     }
 
+    /// Reads `buf.len()` bytes at `addr` through the **ECU-access**
+    /// page selectors — the vECU-facing read path. The XCP command
+    /// path reads through [`Memory::read`] (XCP selectors) instead.
+    pub fn ecu_read(&self, addr: u32, buf: &mut [u8]) -> Result<(), OutOfRange> {
+        self.read_via(Accessor::Ecu, addr, buf)
+    }
+
+    /// Switches the active page of `accessor` in the segment with
+    /// the declared number `segment` to `page` (SET_CAL_PAGE).
+    pub fn set_page(&mut self, accessor: Accessor, segment: u8, page: u8) -> Result<(), PageError> {
+        let seg = self
+            .segments
+            .iter_mut()
+            .find(|s| s.number == segment)
+            .ok_or(PageError::SegmentNotValid)?;
+        if usize::from(page) >= seg.pages.len() {
+            return Err(PageError::PageNotValid);
+        }
+        match accessor {
+            Accessor::Ecu => seg.ecu_page = usize::from(page),
+            Accessor::Xcp => seg.xcp_page = usize::from(page),
+        }
+        Ok(())
+    }
+}
+
+impl Memory for SegmentedMemory {
+    fn read(&self, addr: u32, buf: &mut [u8]) -> Result<(), OutOfRange> {
+        self.read_via(Accessor::Xcp, addr, buf)
+    }
+
     fn write(&mut self, addr: u32, data: &[u8]) -> Result<(), WriteError> {
         let (i, offset) = self.resolve(addr, data.len())?;
-        let page = self.segments[i].active_page_mut();
+        let page = self.segments[i].active_page_mut(Accessor::Xcp);
         if page.access == PageAccess::ReadOnly {
             return Err(WriteError::WriteProtected);
         }
@@ -252,10 +294,13 @@ impl SegmentedMemoryBuilder {
                 });
             }
             segments.push(Segment {
+                number: spec.number,
                 base: spec.base,
                 length: spec.length,
                 pages,
-                active: 0,
+                // Both selectors start on the first declared page.
+                ecu_page: 0,
+                xcp_page: 0,
             });
         }
         Ok(SegmentedMemory { segments })

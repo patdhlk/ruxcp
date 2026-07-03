@@ -1,9 +1,12 @@
 //! ASAM segment/page memory model tests (ISSUE_0003, REQ_0003):
 //! segment declaration, address resolution, and reads through the
 //! active page — exercised directly and through the [`Slave`].
+//! ISSUE_0004 (REQ_0004) adds independent ECU-access and XCP-access
+//! page selectors.
 
 use ruxcp_core::{
-    LayoutError, Memory, OutOfRange, PageAccess, PageSpec, SegmentedMemory, Slave, WriteError,
+    Accessor, LayoutError, Memory, OutOfRange, PageAccess, PageSpec, SegmentedMemory, Slave,
+    WriteError,
 };
 
 /// Two segments with a gap between them:
@@ -228,6 +231,67 @@ fn writes_to_a_read_only_page_are_write_protected_and_touch_nothing() {
     let mut buf = [0u8; 4];
     mem.read(0x0002_0000, &mut buf).unwrap();
     assert_eq!(buf, [0xCA, 0xFE, 0xBA, 0xBE]);
+}
+
+/// One segment, two pages: page 0 is the RAM working page (0x10..),
+/// page 1 the ROM reference page (0x90..). Both selectors start on
+/// page 0.
+fn working_and_reference() -> SegmentedMemory {
+    SegmentedMemory::builder()
+        .segment(
+            2,
+            0x1000,
+            4,
+            vec![
+                PageSpec::initialized(PageAccess::ReadWrite, vec![0x10, 0x11, 0x12, 0x13]),
+                PageSpec::initialized(PageAccess::ReadOnly, vec![0x90, 0x91, 0x92, 0x93]),
+            ],
+        )
+        .build()
+        .unwrap()
+}
+
+#[test]
+fn ecu_and_xcp_page_selectors_resolve_independently() {
+    let mut mem = working_and_reference();
+    // Both selectors default to page 0 (working).
+    let (mut ecu, mut xcp) = ([0u8; 4], [0u8; 4]);
+    mem.ecu_read(0x1000, &mut ecu).unwrap();
+    mem.read(0x1000, &mut xcp).unwrap();
+    assert_eq!(ecu, [0x10, 0x11, 0x12, 0x13]);
+    assert_eq!(xcp, ecu);
+
+    // Switch only the XCP selector to the reference page: XCP reads
+    // move, ECU reads stay on the working page.
+    mem.set_page(Accessor::Xcp, 2, 1).unwrap();
+    mem.ecu_read(0x1000, &mut ecu).unwrap();
+    mem.read(0x1000, &mut xcp).unwrap();
+    assert_eq!(ecu, [0x10, 0x11, 0x12, 0x13]);
+    assert_eq!(xcp, [0x90, 0x91, 0x92, 0x93]);
+
+    // And the other way around: ECU to the reference page, XCP back
+    // to the working page.
+    mem.set_page(Accessor::Ecu, 2, 1).unwrap();
+    mem.set_page(Accessor::Xcp, 2, 0).unwrap();
+    mem.ecu_read(0x1000, &mut ecu).unwrap();
+    mem.read(0x1000, &mut xcp).unwrap();
+    assert_eq!(ecu, [0x90, 0x91, 0x92, 0x93]);
+    assert_eq!(xcp, [0x10, 0x11, 0x12, 0x13]);
+}
+
+#[test]
+fn xcp_writes_land_in_the_xcp_page_only() {
+    let mut mem = working_and_reference();
+    // ECU on the (read-only) reference page, XCP on the working page:
+    // Memory::write goes through the XCP selector, so it succeeds and
+    // is invisible to the ECU side.
+    mem.set_page(Accessor::Ecu, 2, 1).unwrap();
+    mem.write(0x1000, &[0xAA, 0xBB]).unwrap();
+    let (mut ecu, mut xcp) = ([0u8; 4], [0u8; 4]);
+    mem.ecu_read(0x1000, &mut ecu).unwrap();
+    mem.read(0x1000, &mut xcp).unwrap();
+    assert_eq!(ecu, [0x90, 0x91, 0x92, 0x93]);
+    assert_eq!(xcp, [0xAA, 0xBB, 0x12, 0x13]);
 }
 
 #[test]

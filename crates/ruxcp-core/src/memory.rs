@@ -5,6 +5,42 @@
 //! model (ADR_0003/ADR_0004); command handlers only ever go through
 //! the [`Memory`] trait, so they stay untouched by that swap.
 
+/// Which side's active-page selector an access resolves through:
+/// the vECU binding reads via [`Accessor::Ecu`], the XCP command
+/// path (UPLOAD/DOWNLOAD/...) via [`Accessor::Xcp`] — matching the
+/// SET_CAL_PAGE mode bits 0x01 (ECU) and 0x02 (XCP).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Accessor {
+    /// The simulation side (vECU binding).
+    Ecu,
+    /// The XCP master side (command path).
+    Xcp,
+}
+
+/// A calibration page operation (PAG command group) failed; command
+/// handlers map the variants to distinct XCP error codes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PageError {
+    /// No segment with the given number (`ERR_SEGMENT_NOT_VALID`).
+    SegmentNotValid,
+    /// The segment has no such page (`ERR_PAGE_NOT_VALID`).
+    PageNotValid,
+    /// The destination page is read-only (`ERR_WRITE_PROTECTED`).
+    WriteProtected,
+}
+
+impl core::fmt::Display for PageError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::SegmentNotValid => f.write_str("no segment with this number"),
+            Self::PageNotValid => f.write_str("the segment has no such page"),
+            Self::WriteProtected => f.write_str("the destination page is read-only"),
+        }
+    }
+}
+
+impl core::error::Error for PageError {}
+
 /// An access touched an address not backed by the region; command
 /// handlers map this to `ERR_OUT_OF_RANGE`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

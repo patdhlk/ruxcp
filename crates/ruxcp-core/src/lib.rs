@@ -8,7 +8,7 @@ mod memory;
 mod segmented;
 mod slave;
 
-pub use memory::{Memory, OutOfRange, StubMemory, WriteError};
+pub use memory::{Accessor, Memory, OutOfRange, PageError, StubMemory, WriteError};
 pub use segmented::{LayoutError, PageAccess, PageSpec, SegmentedMemory, SegmentedMemoryBuilder};
 pub use slave::Slave;
 
