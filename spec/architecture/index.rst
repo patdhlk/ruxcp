@@ -239,3 +239,34 @@ Architecture Decisions
    while it stabilizes; the macro layer can be added without breaking
    anyone. ❌ Early adopters pay registration boilerplate; demo appeal
    lags xcp-lite until the derive crate lands.
+
+.. arch-decision:: Session end applies pending calibration writes
+   :id: ADR_0010
+   :status: accepted
+   :refines: FEAT_0001
+   :links: ADR_0005, REQ_0006
+
+   **Context.** ADR_0005 queues XCP writes until a vECU-controlled sync
+   point, but a session can end — orderly DISCONNECT or socket close
+   (which the transport turns into a synthesized DISCONNECT) — while
+   acknowledged writes are still pending. Some policy must dispose of
+   them, and the shipped one (apply on DISCONNECT) existed only in code
+   comments until the ISSUE_0001..0008 review flagged it.
+
+   **Decision.** Session end is an additional, slave-controlled sync
+   point: DISCONNECT applies all pending writes atomically under the
+   ``SharedSlave`` lock, and because socket close synthesizes
+   DISCONNECT, orderly and abrupt session ends share the policy.
+   Considered and rejected: dropping pending writes (the master treats
+   an acknowledged DOWNLOAD as landed — silently losing it breaks every
+   calibration tool's contract); holding them until the next vECU sync
+   point (queue state would outlive the session that created it, and a
+   paused sim would leak one master's writes into the next session).
+
+   **Consequences.** ✅ Acknowledged writes always land; one policy
+   covers both end paths; the queue never crosses sessions. ❌ This is
+   the one exception to ADR_0005's "vECU-controlled" invariant: a vECU
+   that reads shared state in several separate lock acquisitions per
+   step can observe calibration change mid-step when a session ends.
+   vECUs that take one ``with_slave`` closure per step (the documented
+   pattern) are unaffected.
