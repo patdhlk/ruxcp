@@ -142,3 +142,67 @@ fn emits_mod_par_with_memory_segments_and_page_if_data() {
     );
     assert_block(&text, "    /end MOD_PAR\n");
 }
+
+#[test]
+fn emits_one_record_layout_per_characteristic_datatype() {
+    let text = fixture().emit();
+    assert_block(
+        &text,
+        "    /begin RECORD_LAYOUT RL_FLOAT32_IEEE\n\
+         \x20     FNC_VALUES 1 FLOAT32_IEEE ROW_DIR DIRECT\n\
+         \x20   /end RECORD_LAYOUT\n",
+    );
+    // Only datatypes actually used by characteristics appear.
+    assert!(!text.contains("RL_UWORD"));
+}
+
+#[test]
+fn emits_compu_methods_only_where_needed() {
+    let text = fixture().emit();
+    // Unit without conversion: IDENTICAL, carrying the unit string.
+    assert_block(
+        &text,
+        "    /begin COMPU_METHOD CM_speed \"\" IDENTICAL \"%8.6\" \"km/h\"\n\
+         \x20   /end COMPU_METHOD\n",
+    );
+    // Linear conversion phys = 0.5*raw + 1: RAT_FUNC with
+    // raw = (phys - offset)/factor encoded as COEFFS 0 1 -offset 0 0 factor.
+    assert_block(
+        &text,
+        "    /begin COMPU_METHOD CM_gain \"\" RAT_FUNC \"%8.6\" \"V\"\n\
+         \x20     COEFFS 0 1 -1 0 0 0.5\n\
+         \x20   /end COMPU_METHOD\n",
+    );
+    // No unit, identity conversion: no COMPU_METHOD at all.
+    assert!(!text.contains("CM_rpm"));
+}
+
+#[test]
+fn emits_measurement_blocks_with_address_and_event_linkage() {
+    let text = fixture().emit();
+    assert_block(
+        &text,
+        "    /begin MEASUREMENT speed \"speed\" FLOAT32_IEEE CM_speed 0 0 0 250\n\
+         \x20     ECU_ADDRESS 0x00001000\n\
+         \x20     /begin IF_DATA XCP\n\
+         \x20       /begin DAQ_EVENT FIXED_EVENT_LIST\n\
+         \x20         EVENT 0x0000\n\
+         \x20       /end DAQ_EVENT\n\
+         \x20     /end IF_DATA\n\
+         \x20   /end MEASUREMENT\n",
+    );
+    assert_block(
+        &text,
+        "    /begin MEASUREMENT rpm \"rpm\" UWORD NO_COMPU_METHOD 0 0 0 65535\n\
+         \x20     ECU_ADDRESS 0x00001004\n",
+    );
+}
+
+#[test]
+fn emits_scalar_value_characteristic_blocks() {
+    assert_block(
+        &fixture().emit(),
+        "    /begin CHARACTERISTIC gain \"gain\" VALUE 0x00002000 RL_FLOAT32_IEEE 0 CM_gain -10 10\n\
+         \x20   /end CHARACTERISTIC\n",
+    );
+}

@@ -2,7 +2,7 @@
 //! crate docs for the contract ISSUE_0008's parser round-trips
 //! against).
 
-use crate::A2l;
+use crate::{A2l, Characteristic, Conversion, Measurement};
 
 /// Line-oriented writer tracking the `/begin` nesting depth.
 struct Writer {
@@ -44,6 +44,14 @@ impl A2l {
         w.begin(&format!("MODULE {} \"\"", self.module));
         self.mod_common(&mut w);
         self.mod_par(&mut w);
+        self.record_layouts(&mut w);
+        self.compu_methods(&mut w);
+        for c in &self.characteristics {
+            characteristic(&mut w, c);
+        }
+        for m in &self.measurements {
+            measurement(&mut w, m);
+        }
         w.end("MODULE");
         w.end("PROJECT");
         w.out
@@ -96,5 +104,128 @@ impl A2l {
             w.end("MEMORY_SEGMENT");
         }
         w.end("MOD_PAR");
+    }
+
+    /// One RECORD_LAYOUT (`RL_<datatype>`, scalar FNC_VALUES) per
+    /// datatype actually used by a characteristic, sorted by
+    /// datatype.
+    fn record_layouts(&self, w: &mut Writer) {
+        let mut datatypes: Vec<_> = self.characteristics.iter().map(|c| c.datatype).collect();
+        datatypes.sort();
+        datatypes.dedup();
+        for datatype in datatypes {
+            w.begin(&format!("RECORD_LAYOUT {}", datatype.record_layout()));
+            w.line(&format!(
+                "FNC_VALUES 1 {} ROW_DIR DIRECT",
+                datatype.keyword()
+            ));
+            w.end("RECORD_LAYOUT");
+        }
+    }
+
+    /// One COMPU_METHOD (`CM_<entry>`) per entry that needs one
+    /// (unit or linear conversion), in entry order: measurements
+    /// first, then characteristics.
+    fn compu_methods(&self, w: &mut Writer) {
+        let measurements = self
+            .measurements
+            .iter()
+            .map(|m| (&m.name, &m.unit, m.conversion));
+        let characteristics = self
+            .characteristics
+            .iter()
+            .map(|c| (&c.name, &c.unit, c.conversion));
+        for (name, unit, conversion) in measurements.chain(characteristics) {
+            let unit = unit.as_deref().unwrap_or("");
+            match conversion {
+                Conversion::Identity if unit.is_empty() => {}
+                Conversion::Identity => {
+                    w.begin(&format!(
+                        "COMPU_METHOD CM_{name} \"\" IDENTICAL \"%8.6\" \"{unit}\""
+                    ));
+                    w.end("COMPU_METHOD");
+                }
+                Conversion::Linear { factor, offset } => {
+                    w.begin(&format!(
+                        "COMPU_METHOD CM_{name} \"\" RAT_FUNC \"%8.6\" \"{unit}\""
+                    ));
+                    // RAT_FUNC coefficients map phys -> raw:
+                    // raw = (phys - offset) / factor.
+                    w.line(&format!(
+                        "COEFFS 0 1 {} 0 0 {}",
+                        fmt_num(-offset),
+                        fmt_num(factor)
+                    ));
+                    w.end("COMPU_METHOD");
+                }
+            }
+        }
+    }
+}
+
+/// The conversion reference of an entry: its `CM_<name>` COMPU_METHOD
+/// when one is emitted, `NO_COMPU_METHOD` otherwise.
+fn conversion_ref(name: &str, unit: Option<&str>, conversion: Conversion) -> String {
+    match (unit, conversion) {
+        (None, Conversion::Identity) => "NO_COMPU_METHOD".into(),
+        _ => format!("CM_{name}"),
+    }
+}
+
+/// One MEASUREMENT block: fixed parameters (datatype, conversion,
+/// resolution 0, accuracy 0, limits), ECU_ADDRESS, and the DAQ event
+/// linkage when the entry is bound to events.
+fn measurement(w: &mut Writer, m: &Measurement) {
+    let conversion = conversion_ref(&m.name, m.unit.as_deref(), m.conversion);
+    w.begin(&format!(
+        "MEASUREMENT {} \"{}\" {} {} 0 0 {} {}",
+        m.name,
+        m.name,
+        m.datatype.keyword(),
+        conversion,
+        fmt_num(m.lower_limit),
+        fmt_num(m.upper_limit)
+    ));
+    w.line(&format!("ECU_ADDRESS 0x{:08X}", m.address));
+    if !m.events.is_empty() {
+        w.begin("IF_DATA XCP");
+        w.begin("DAQ_EVENT FIXED_EVENT_LIST");
+        for &event in &m.events {
+            w.line(&format!("EVENT 0x{event:04X}"));
+        }
+        w.end("DAQ_EVENT");
+        w.end("IF_DATA");
+    }
+    w.end("MEASUREMENT");
+}
+
+/// One scalar VALUE CHARACTERISTIC block referencing the datatype's
+/// RECORD_LAYOUT.
+fn characteristic(w: &mut Writer, c: &Characteristic) {
+    let conversion = conversion_ref(&c.name, c.unit.as_deref(), c.conversion);
+    w.begin(&format!(
+        "CHARACTERISTIC {} \"{}\" VALUE 0x{:08X} {} 0 {} {} {}",
+        c.name,
+        c.name,
+        c.address,
+        c.datatype.record_layout(),
+        conversion,
+        fmt_num(c.lower_limit),
+        fmt_num(c.upper_limit)
+    ));
+    w.end("CHARACTERISTIC");
+}
+
+/// Canonical number formatting: `{}` (shortest float form, integers
+/// without a decimal point), switching to `{:e}` for magnitudes the
+/// plain form would render pathologically (≥ 1e15 or < 1e-6).
+fn fmt_num(v: f64) -> String {
+    if v == 0.0 {
+        return "0".into();
+    }
+    if v.abs() >= 1e15 || v.abs() < 1e-6 {
+        format!("{v:e}")
+    } else {
+        format!("{v}")
     }
 }
