@@ -273,6 +273,17 @@ pub struct Handle<T> {
 }
 
 impl<T: XcpValue> Handle<T> {
+    /// A handle bound at an explicitly known address — the vECU
+    /// binding surface for entries taken from a **parsed** A2L
+    /// (REQ_0010): the description's measurements/characteristics
+    /// carry name, address, and datatype; a vECU mimicking that file
+    /// binds its typed handles at those addresses. Registry-assigned
+    /// entries hand out validated handles instead; an address that
+    /// falls outside the built layout simply errors on access.
+    pub fn at(address: u32) -> Self {
+        handle(address)
+    }
+
     /// The assigned virtual address of the entry.
     pub fn address(&self) -> u32 {
         self.address

@@ -14,7 +14,8 @@
 //!
 //! Entry addresses parsed from the file are exposed on the
 //! description's `measurements`/`characteristics` (name, address,
-//! datatype) for the vECU to bind against.
+//! datatype); the vECU binds typed handles at those addresses via
+//! [`ruxcp_core::Handle::at`].
 
 use ruxcp_core::{EventChannel, LayoutError, PageAccess, PageSpec, SegmentedMemory, Slave};
 
