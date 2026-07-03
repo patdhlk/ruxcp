@@ -1,4 +1,11 @@
-use crate::{Memory, PID_ERR, PID_RES, WriteError, cmd, err};
+use crate::{Accessor, Memory, PID_ERR, PID_RES, PageError, WriteError, cmd, err};
+
+/// SET_CAL_PAGE / GET_CAL_PAGE mode bit: the ECU-access selector.
+const MODE_ECU: u8 = 0x01;
+/// SET_CAL_PAGE / GET_CAL_PAGE mode bit: the XCP-access selector.
+const MODE_XCP: u8 = 0x02;
+/// SET_CAL_PAGE mode bit: apply to ALL segments.
+const MODE_ALL: u8 = 0x80;
 
 /// Maximum CTO (command transfer object) packet length in bytes.
 pub const MAX_CTO: u8 = 8;
@@ -56,6 +63,8 @@ impl<M: Memory> Slave<M> {
             // standard mode never send it).
             cmd::DOWNLOAD_NEXT => error(err::SEQUENCE),
             cmd::MODIFY_BITS => self.modify_bits(params),
+            cmd::SET_CAL_PAGE => self.set_cal_page(params),
+            cmd::GET_CAL_PAGE => self.get_cal_page(params),
             _ => error(err::CMD_UNKNOWN),
         })
     }
@@ -187,6 +196,54 @@ impl<M: Memory> Slave<M> {
         }
     }
 
+    /// SET_CAL_PAGE parameters: mode byte, logical segment number,
+    /// logical page number. Mode bits 0x01 (ECU access) and 0x02
+    /// (XCP access) select which page selectors switch — at least
+    /// one must be set; bit 0x80 switches ALL segments, ignoring
+    /// the segment number parameter.
+    fn set_cal_page(&mut self, params: &[u8]) -> Vec<u8> {
+        let Some([mode, segment, page]) = params.first_chunk() else {
+            return error(err::CMD_SYNTAX);
+        };
+        if mode & (MODE_ECU | MODE_XCP) == 0 {
+            return error(err::MODE_NOT_VALID);
+        }
+        for (bit, accessor) in [(MODE_ECU, Accessor::Ecu), (MODE_XCP, Accessor::Xcp)] {
+            if mode & bit == 0 {
+                continue;
+            }
+            let result = if mode & MODE_ALL != 0 {
+                self.memory.set_page_all(accessor, *page)
+            } else {
+                self.memory.set_page(accessor, *segment, *page)
+            };
+            // Both accessors switch to the same segment/page, so a
+            // failure here means nothing was switched at all.
+            if let Err(e) = result {
+                return page_error(e);
+            }
+        }
+        vec![PID_RES]
+    }
+
+    /// GET_CAL_PAGE parameters: access mode (exactly one of the ECU
+    /// or XCP bit), logical segment number. Responds with RES, two
+    /// reserved bytes, and the logical page number.
+    fn get_cal_page(&self, params: &[u8]) -> Vec<u8> {
+        let Some([mode, segment]) = params.first_chunk() else {
+            return error(err::CMD_SYNTAX);
+        };
+        let accessor = match *mode {
+            MODE_ECU => Accessor::Ecu,
+            MODE_XCP => Accessor::Xcp,
+            _ => return error(err::MODE_NOT_VALID),
+        };
+        match self.memory.get_page(accessor, *segment) {
+            Ok(page) => vec![PID_RES, 0x00, 0x00, page],
+            Err(e) => page_error(e),
+        }
+    }
+
     /// Builds `RES + n data bytes` read at `addr`, or the ERR packet
     /// if `n` overflows MAX_CTO or the read leaves the memory region.
     fn read_response(&self, addr: u32, n: u8) -> Result<Vec<u8>, Vec<u8>> {
@@ -214,4 +271,13 @@ impl<M: Memory> Slave<M> {
 
 fn error(code: u8) -> Vec<u8> {
     vec![PID_ERR, code]
+}
+
+/// The ERR packet for a failed calibration page operation.
+fn page_error(e: PageError) -> Vec<u8> {
+    error(match e {
+        PageError::SegmentNotValid => err::SEGMENT_NOT_VALID,
+        PageError::PageNotValid => err::PAGE_NOT_VALID,
+        PageError::WriteProtected => err::WRITE_PROTECTED,
+    })
 }

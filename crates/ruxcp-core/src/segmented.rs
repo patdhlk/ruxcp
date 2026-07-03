@@ -182,22 +182,28 @@ impl SegmentedMemory {
         self.read_via(Accessor::Ecu, addr, buf)
     }
 
-    /// Switches the active page of `accessor` in the segment with
-    /// the declared number `segment` to `page` (SET_CAL_PAGE).
-    pub fn set_page(&mut self, accessor: Accessor, segment: u8, page: u8) -> Result<(), PageError> {
-        let seg = self
-            .segments
+    /// The segment with the declared ASAM number `number`.
+    fn segment_mut(&mut self, number: u8) -> Result<&mut Segment, PageError> {
+        self.segments
             .iter_mut()
-            .find(|s| s.number == segment)
-            .ok_or(PageError::SegmentNotValid)?;
-        if usize::from(page) >= seg.pages.len() {
-            return Err(PageError::PageNotValid);
-        }
-        match accessor {
-            Accessor::Ecu => seg.ecu_page = usize::from(page),
-            Accessor::Xcp => seg.xcp_page = usize::from(page),
-        }
-        Ok(())
+            .find(|s| s.number == number)
+            .ok_or(PageError::SegmentNotValid)
+    }
+
+    fn segment(&self, number: u8) -> Result<&Segment, PageError> {
+        self.segments
+            .iter()
+            .find(|s| s.number == number)
+            .ok_or(PageError::SegmentNotValid)
+    }
+}
+
+/// Switches one segment's selector for `accessor` to `page`,
+/// assuming `page` was already validated against the segment.
+fn switch(seg: &mut Segment, accessor: Accessor, page: u8) {
+    match accessor {
+        Accessor::Ecu => seg.ecu_page = usize::from(page),
+        Accessor::Xcp => seg.xcp_page = usize::from(page),
     }
 }
 
@@ -214,6 +220,36 @@ impl Memory for SegmentedMemory {
         }
         page.data[offset..offset + data.len()].copy_from_slice(data);
         Ok(())
+    }
+
+    fn set_page(&mut self, accessor: Accessor, segment: u8, page: u8) -> Result<(), PageError> {
+        let seg = self.segment_mut(segment)?;
+        if usize::from(page) >= seg.pages.len() {
+            return Err(PageError::PageNotValid);
+        }
+        switch(seg, accessor, page);
+        Ok(())
+    }
+
+    fn set_page_all(&mut self, accessor: Accessor, page: u8) -> Result<(), PageError> {
+        // Validate first so either every segment switches or none.
+        if self
+            .segments
+            .iter()
+            .any(|s| usize::from(page) >= s.pages.len())
+        {
+            return Err(PageError::PageNotValid);
+        }
+        for seg in &mut self.segments {
+            switch(seg, accessor, page);
+        }
+        Ok(())
+    }
+
+    fn get_page(&self, accessor: Accessor, segment: u8) -> Result<u8, PageError> {
+        // Selectors are only ever set from u8 page numbers, so the
+        // index always fits back into one.
+        Ok(self.segment(segment)?.selector(accessor) as u8)
     }
 }
 

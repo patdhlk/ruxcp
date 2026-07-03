@@ -82,7 +82,12 @@ impl From<OutOfRange> for WriteError {
     }
 }
 
-/// Read and write access to the slave's virtual address space.
+/// Read and write access to the slave's virtual address space, plus
+/// the calibration page operations of the PAG command group.
+///
+/// The page operations have honest defaults for memories that
+/// declare no segments (like [`StubMemory`]): every segment lookup
+/// fails with [`PageError::SegmentNotValid`].
 pub trait Memory {
     /// Reads `buf.len()` bytes starting at virtual address `addr`.
     fn read(&self, addr: u32, buf: &mut [u8]) -> Result<(), OutOfRange>;
@@ -90,6 +95,28 @@ pub trait Memory {
     /// Writes `data` starting at virtual address `addr`. On any
     /// error the memory is left unchanged.
     fn write(&mut self, addr: u32, data: &[u8]) -> Result<(), WriteError>;
+
+    /// Switches the active page of `accessor` in the segment with
+    /// the declared number `segment` to `page` (SET_CAL_PAGE).
+    fn set_page(&mut self, accessor: Accessor, segment: u8, page: u8) -> Result<(), PageError> {
+        let _ = (accessor, segment, page);
+        Err(PageError::SegmentNotValid)
+    }
+
+    /// Switches the active page of `accessor` in **all** segments to
+    /// `page` (SET_CAL_PAGE with the ALL-segments mode bit, 0x80).
+    /// Either every segment is switched or none is.
+    fn set_page_all(&mut self, accessor: Accessor, page: u8) -> Result<(), PageError> {
+        let _ = (accessor, page);
+        Err(PageError::SegmentNotValid)
+    }
+
+    /// The active page of `accessor` in the segment with the
+    /// declared number `segment` (GET_CAL_PAGE).
+    fn get_page(&self, accessor: Accessor, segment: u8) -> Result<u8, PageError> {
+        let _ = (accessor, segment);
+        Err(PageError::SegmentNotValid)
+    }
 }
 
 /// A single byte buffer registered at a base address in the virtual

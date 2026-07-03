@@ -295,6 +295,122 @@ fn xcp_writes_land_in_the_xcp_page_only() {
 }
 
 #[test]
+fn set_cal_page_switches_the_selected_accessors_page() {
+    let mut s = Slave::new(working_and_reference());
+    s.handle_command(&[0xFF, 0x00]);
+    // SET_CAL_PAGE mode=XCP(0x02), segment 2, page 1 (reference).
+    let resp = s.handle_command(&[0xEB, 0x02, 0x02, 0x01]);
+    assert_eq!(resp.as_deref(), Some(&[0xFF][..]));
+    // UPLOAD now reads the reference page...
+    s.handle_command(&[0xF6, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00]);
+    let resp = s.handle_command(&[0xF5, 0x04]);
+    assert_eq!(resp.as_deref(), Some(&[0xFF, 0x90, 0x91, 0x92, 0x93][..]));
+    // ...and GET_CAL_PAGE reports page 1 for XCP, page 0 for ECU
+    // (response: RES, two reserved bytes, page number).
+    let resp = s.handle_command(&[0xEA, 0x02, 0x02]);
+    assert_eq!(resp.as_deref(), Some(&[0xFF, 0x00, 0x00, 0x01][..]));
+    let resp = s.handle_command(&[0xEA, 0x01, 0x02]);
+    assert_eq!(resp.as_deref(), Some(&[0xFF, 0x00, 0x00, 0x00][..]));
+}
+
+#[test]
+fn set_cal_page_with_both_access_bits_switches_both_selectors() {
+    let mut s = Slave::new(working_and_reference());
+    s.handle_command(&[0xFF, 0x00]);
+    let resp = s.handle_command(&[0xEB, 0x03, 0x02, 0x01]);
+    assert_eq!(resp.as_deref(), Some(&[0xFF][..]));
+    let resp = s.handle_command(&[0xEA, 0x01, 0x02]);
+    assert_eq!(resp.as_deref(), Some(&[0xFF, 0x00, 0x00, 0x01][..]));
+    let resp = s.handle_command(&[0xEA, 0x02, 0x02]);
+    assert_eq!(resp.as_deref(), Some(&[0xFF, 0x00, 0x00, 0x01][..]));
+}
+
+#[test]
+fn set_cal_page_all_segments_bit_switches_every_segment() {
+    // Two segments, two pages each; the ALL bit (0x80) ignores the
+    // segment number parameter.
+    let mem = SegmentedMemory::builder()
+        .segment(
+            0,
+            0x1000,
+            2,
+            vec![
+                PageSpec::blank(PageAccess::ReadWrite),
+                PageSpec::blank(PageAccess::ReadWrite),
+            ],
+        )
+        .segment(
+            5,
+            0x2000,
+            2,
+            vec![
+                PageSpec::blank(PageAccess::ReadWrite),
+                PageSpec::blank(PageAccess::ReadWrite),
+            ],
+        )
+        .build()
+        .unwrap();
+    let mut s = Slave::new(mem);
+    s.handle_command(&[0xFF, 0x00]);
+    // Mode ALL|XCP, segment number ignored (0xAA), page 1.
+    let resp = s.handle_command(&[0xEB, 0x82, 0xAA, 0x01]);
+    assert_eq!(resp.as_deref(), Some(&[0xFF][..]));
+    for seg in [0x00, 0x05] {
+        let resp = s.handle_command(&[0xEA, 0x02, seg]);
+        assert_eq!(resp.as_deref(), Some(&[0xFF, 0x00, 0x00, 0x01][..]));
+        // The ECU selectors were not touched.
+        let resp = s.handle_command(&[0xEA, 0x01, seg]);
+        assert_eq!(resp.as_deref(), Some(&[0xFF, 0x00, 0x00, 0x00][..]));
+    }
+    // ALL with a page one segment doesn't have: ERR_PAGE_NOT_VALID,
+    // and no segment was switched halfway.
+    let resp = s.handle_command(&[0xEB, 0x81, 0x00, 0x02]);
+    assert_eq!(resp.as_deref(), Some(&[0xFE, 0x26][..]));
+    let resp = s.handle_command(&[0xEA, 0x01, 0x00]);
+    assert_eq!(resp.as_deref(), Some(&[0xFF, 0x00, 0x00, 0x00][..]));
+}
+
+#[test]
+fn set_cal_page_rejects_bad_segment_page_and_mode() {
+    let mut s = Slave::new(working_and_reference());
+    s.handle_command(&[0xFF, 0x00]);
+    // Unknown segment number: ERR_SEGMENT_NOT_VALID (0x28).
+    let resp = s.handle_command(&[0xEB, 0x03, 0x07, 0x00]);
+    assert_eq!(resp.as_deref(), Some(&[0xFE, 0x28][..]));
+    // Page the segment doesn't have: ERR_PAGE_NOT_VALID (0x26).
+    let resp = s.handle_command(&[0xEB, 0x03, 0x02, 0x02]);
+    assert_eq!(resp.as_deref(), Some(&[0xFE, 0x26][..]));
+    // Mode without any access bit: ERR_MODE_NOT_VALID (0x27).
+    let resp = s.handle_command(&[0xEB, 0x00, 0x02, 0x00]);
+    assert_eq!(resp.as_deref(), Some(&[0xFE, 0x27][..]));
+    let resp = s.handle_command(&[0xEB, 0x80, 0x02, 0x00]);
+    assert_eq!(resp.as_deref(), Some(&[0xFE, 0x27][..]));
+    // Truncated packet: ERR_CMD_SYNTAX.
+    let resp = s.handle_command(&[0xEB, 0x03, 0x02]);
+    assert_eq!(resp.as_deref(), Some(&[0xFE, 0x21][..]));
+    // Nothing was switched by any of those.
+    let resp = s.handle_command(&[0xEA, 0x02, 0x02]);
+    assert_eq!(resp.as_deref(), Some(&[0xFF, 0x00, 0x00, 0x00][..]));
+}
+
+#[test]
+fn get_cal_page_requires_exactly_one_access_bit() {
+    let mut s = Slave::new(working_and_reference());
+    s.handle_command(&[0xFF, 0x00]);
+    // Neither or both access bits: ERR_MODE_NOT_VALID.
+    let resp = s.handle_command(&[0xEA, 0x00, 0x02]);
+    assert_eq!(resp.as_deref(), Some(&[0xFE, 0x27][..]));
+    let resp = s.handle_command(&[0xEA, 0x03, 0x02]);
+    assert_eq!(resp.as_deref(), Some(&[0xFE, 0x27][..]));
+    // Unknown segment: ERR_SEGMENT_NOT_VALID.
+    let resp = s.handle_command(&[0xEA, 0x01, 0x07]);
+    assert_eq!(resp.as_deref(), Some(&[0xFE, 0x28][..]));
+    // Truncated packet: ERR_CMD_SYNTAX.
+    let resp = s.handle_command(&[0xEA, 0x01]);
+    assert_eq!(resp.as_deref(), Some(&[0xFE, 0x21][..]));
+}
+
+#[test]
 fn slave_download_to_a_rom_page_is_err_write_protected() {
     let mut s = Slave::new(two_segments());
     s.handle_command(&[0xFF, 0x00]);

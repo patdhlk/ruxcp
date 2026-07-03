@@ -23,6 +23,8 @@ pub mod cmd {
     pub const DOWNLOAD: u8 = 0xF0;
     pub const DOWNLOAD_NEXT: u8 = 0xEF;
     pub const MODIFY_BITS: u8 = 0xEC;
+    pub const SET_CAL_PAGE: u8 = 0xEB;
+    pub const GET_CAL_PAGE: u8 = 0xEA;
 }
 
 /// Packet identifier of a positive response (RES).
@@ -36,5 +38,8 @@ pub mod err {
     pub const CMD_SYNTAX: u8 = 0x21;
     pub const OUT_OF_RANGE: u8 = 0x22;
     pub const WRITE_PROTECTED: u8 = 0x23;
+    pub const PAGE_NOT_VALID: u8 = 0x26;
+    pub const MODE_NOT_VALID: u8 = 0x27;
+    pub const SEGMENT_NOT_VALID: u8 = 0x28;
     pub const SEQUENCE: u8 = 0x29;
 }

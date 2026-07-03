@@ -92,6 +92,20 @@ fn connected_slave() -> Slave<StubMemory> {
     s
 }
 
+#[test]
+fn pag_page_switching_over_unsegmented_memory_is_segment_not_valid() {
+    // StubMemory declares no segments, so every page operation
+    // honestly reports ERR_SEGMENT_NOT_VALID (0x28) — including
+    // SET_CAL_PAGE with the ALL-segments bit.
+    let mut s = connected_slave();
+    let resp = s.handle_command(&[0xEB, 0x03, 0x00, 0x00]);
+    assert_eq!(resp.as_deref(), Some(&[0xFE, 0x28][..]));
+    let resp = s.handle_command(&[0xEB, 0x82, 0x00, 0x00]);
+    assert_eq!(resp.as_deref(), Some(&[0xFE, 0x28][..]));
+    let resp = s.handle_command(&[0xEA, 0x01, 0x00]);
+    assert_eq!(resp.as_deref(), Some(&[0xFE, 0x28][..]));
+}
+
 /// SET_MTA: PID, 2 reserved bytes, address extension, address u32 LE.
 fn set_mta(ext: u8, addr: u32) -> Vec<u8> {
     let a = addr.to_le_bytes();
