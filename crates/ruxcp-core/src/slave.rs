@@ -127,6 +127,8 @@ impl<M: Memory> Slave<M> {
             cmd::ALLOC_DAQ => self.alloc_daq(params),
             cmd::ALLOC_ODT => self.alloc_odt(params),
             cmd::ALLOC_ODT_ENTRY => self.alloc_odt_entry(params),
+            cmd::SET_DAQ_PTR => self.set_daq_ptr(params),
+            cmd::WRITE_DAQ => self.write_daq(params),
             _ => error(err::CMD_UNKNOWN),
         })
     }
@@ -397,6 +399,40 @@ impl<M: Memory> Slave<M> {
             self.daq
                 .alloc_odt_entry(u16::from_le_bytes([*d0, *d1]), *odt, *count),
         )
+    }
+
+    /// SET_DAQ_PTR parameters: reserved, DAQ list number (u16 LE),
+    /// ODT number, ODT entry number.
+    fn set_daq_ptr(&mut self, params: &[u8]) -> Vec<u8> {
+        let Some([_, d0, d1, odt, entry]) = params.first_chunk() else {
+            return error(err::CMD_SYNTAX);
+        };
+        daq_result(
+            self.daq
+                .set_ptr(u16::from_le_bytes([*d0, *d1]), *odt, *entry),
+        )
+    }
+
+    /// WRITE_DAQ parameters: BIT_OFFSET (0xFF = no bit-wise element;
+    /// bit-wise DAQ is not supported), element size, address
+    /// extension (must be 0), address (u32 LE). The address is
+    /// validated against the memory bounds here, so sampling at
+    /// trigger time can never leave backed memory.
+    fn write_daq(&mut self, params: &[u8]) -> Vec<u8> {
+        let Some([bit_offset, size, ext, a0, a1, a2, a3]) = params.first_chunk() else {
+            return error(err::CMD_SYNTAX);
+        };
+        if *bit_offset != 0xFF || *ext != 0 || *size == 0 || u16::from(*size) > MAX_DTO - 1 {
+            return error(err::OUT_OF_RANGE);
+        }
+        let addr = u32::from_le_bytes([*a0, *a1, *a2, *a3]);
+        // Bounds probe: the segment layout is fixed and identical
+        // across pages, so a readable address stays readable.
+        let mut probe = vec![0u8; usize::from(*size)];
+        if self.memory.read(addr, &mut probe).is_err() {
+            return error(err::OUT_OF_RANGE);
+        }
+        daq_result(self.daq.write_entry(addr, *size))
     }
 
     /// Builds `RES + n data bytes` read at `addr`, or the ERR packet

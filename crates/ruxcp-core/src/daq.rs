@@ -132,13 +132,48 @@ enum AllocState {
 pub(crate) struct DaqEngine {
     state: AllocState,
     pub(crate) lists: Vec<DaqList>,
+    /// The SET_DAQ_PTR target of the next WRITE_DAQ: (list, ODT,
+    /// entry); auto-incremented over the entries by WRITE_DAQ.
+    ptr: Option<(u16, u8, u8)>,
 }
 
 impl DaqEngine {
     /// FREE_DAQ: drops the whole configuration; always allowed.
     pub(crate) fn free(&mut self) {
         self.lists.clear();
+        self.ptr = None;
         self.state = AllocState::Freed;
+    }
+
+    /// SET_DAQ_PTR: points the next WRITE_DAQ at one allocated entry.
+    pub(crate) fn set_ptr(&mut self, daq: u16, odt: u8, entry: u8) -> Result<(), DaqError> {
+        let exists = self
+            .lists
+            .get(usize::from(daq))
+            .and_then(|l| l.odts.get(usize::from(odt)))
+            .is_some_and(|o| usize::from(entry) < o.entries.len());
+        if !exists {
+            return Err(DaqError::OutOfRange);
+        }
+        self.ptr = Some((daq, odt, entry));
+        Ok(())
+    }
+
+    /// WRITE_DAQ (the engine half): fills the entry under the DAQ
+    /// pointer and advances the pointer to the next entry. Without a
+    /// preceding SET_DAQ_PTR this is out of sequence; past the last
+    /// entry of the ODT it is out of range.
+    pub(crate) fn write_entry(&mut self, addr: u32, size: u8) -> Result<(), DaqError> {
+        let (daq, odt, entry) = self.ptr.ok_or(DaqError::Sequence)?;
+        let slot = self
+            .lists
+            .get_mut(usize::from(daq))
+            .and_then(|l| l.odts.get_mut(usize::from(odt)))
+            .and_then(|o| o.entries.get_mut(usize::from(entry)))
+            .ok_or(DaqError::OutOfRange)?;
+        *slot = OdtEntry { addr, size };
+        self.ptr = Some((daq, odt, entry.wrapping_add(1)));
+        Ok(())
     }
 
     /// ALLOC_DAQ: allocates `count` empty DAQ lists.
@@ -150,6 +185,7 @@ impl DaqEngine {
             return Err(self.overflow());
         }
         self.lists = vec![DaqList::default(); usize::from(count)];
+        self.ptr = None;
         self.state = AllocState::DaqsAllocated;
         Ok(())
     }
@@ -205,6 +241,7 @@ impl DaqEngine {
     /// the whole DAQ configuration is invalid until FREE_DAQ).
     fn overflow(&mut self) -> DaqError {
         self.lists.clear();
+        self.ptr = None;
         self.state = AllocState::Undefined;
         DaqError::MemoryOverflow
     }

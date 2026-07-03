@@ -30,6 +30,8 @@ pub mod cmd {
     pub const GET_PAG_PROCESSOR_INFO: u8 = 0xE9;
     pub const GET_SEGMENT_INFO: u8 = 0xE8;
     pub const COPY_CAL_PAGE: u8 = 0xE4;
+    pub const SET_DAQ_PTR: u8 = 0xE2;
+    pub const WRITE_DAQ: u8 = 0xE1;
     pub const GET_DAQ_CLOCK: u8 = 0xDC;
     pub const FREE_DAQ: u8 = 0xD6;
     pub const ALLOC_DAQ: u8 = 0xD5;

@@ -250,6 +250,140 @@ fn after_memory_overflow_the_configuration_needs_a_fresh_free_daq() {
     assert_eq!(s.handle_command(&alloc_daq(1)).as_deref(), Some(RES));
 }
 
+// --- Slice 3: SET_DAQ_PTR / WRITE_DAQ --------------------------------
+
+fn set_daq_ptr(daq: u16, odt: u8, entry: u8) -> Vec<u8> {
+    let [d0, d1] = daq.to_le_bytes();
+    vec![0xE2, 0x00, d0, d1, odt, entry]
+}
+fn write_daq(bit_offset: u8, size: u8, ext: u8, addr: u32) -> Vec<u8> {
+    let [a0, a1, a2, a3] = addr.to_le_bytes();
+    vec![0xE1, bit_offset, size, ext, a0, a1, a2, a3]
+}
+
+/// A slave with one allocated list: 1 ODT with 2 entries.
+fn allocated_slave() -> Slave<StubMemory> {
+    let mut s = slave_with_events();
+    s.handle_command(&free_daq());
+    s.handle_command(&alloc_daq(1));
+    s.handle_command(&alloc_odt(0, 1));
+    s.handle_command(&alloc_odt_entry(0, 0, 2));
+    s
+}
+
+#[test]
+fn write_daq_fills_entries_and_auto_increments_the_pointer() {
+    let mut s = allocated_slave();
+    assert_eq!(
+        s.handle_command(&set_daq_ptr(0, 0, 0)).as_deref(),
+        Some(RES)
+    );
+    assert_eq!(
+        s.handle_command(&write_daq(0xFF, 2, 0, 0x1000)).as_deref(),
+        Some(RES)
+    );
+    // The pointer moved to entry 1 by itself.
+    assert_eq!(
+        s.handle_command(&write_daq(0xFF, 1, 0, 0x1004)).as_deref(),
+        Some(RES)
+    );
+    // Both entries are written; a third write runs past the ODT.
+    assert_eq!(
+        s.handle_command(&write_daq(0xFF, 1, 0, 0x1005)).as_deref(),
+        Some(ERR_OUT_OF_RANGE)
+    );
+}
+
+#[test]
+fn set_daq_ptr_to_a_nonexistent_target_is_out_of_range() {
+    let mut s = allocated_slave();
+    assert_eq!(
+        s.handle_command(&set_daq_ptr(1, 0, 0)).as_deref(),
+        Some(ERR_OUT_OF_RANGE)
+    );
+    assert_eq!(
+        s.handle_command(&set_daq_ptr(0, 1, 0)).as_deref(),
+        Some(ERR_OUT_OF_RANGE)
+    );
+    assert_eq!(
+        s.handle_command(&set_daq_ptr(0, 0, 2)).as_deref(),
+        Some(ERR_OUT_OF_RANGE)
+    );
+}
+
+#[test]
+fn write_daq_without_a_daq_pointer_is_a_sequence_error() {
+    let mut s = allocated_slave();
+    assert_eq!(
+        s.handle_command(&write_daq(0xFF, 1, 0, 0x1000)).as_deref(),
+        Some(ERR_SEQUENCE)
+    );
+}
+
+#[test]
+fn write_daq_rejects_bit_offsets_extensions_and_bad_sizes() {
+    let mut s = allocated_slave();
+    s.handle_command(&set_daq_ptr(0, 0, 0));
+    // Bit-wise DAQ elements are not supported: only 0xFF (none).
+    assert_eq!(
+        s.handle_command(&write_daq(0x03, 1, 0, 0x1000)).as_deref(),
+        Some(ERR_OUT_OF_RANGE)
+    );
+    // Only address extension 0 exists in the virtual address space.
+    assert_eq!(
+        s.handle_command(&write_daq(0xFF, 1, 1, 0x1000)).as_deref(),
+        Some(ERR_OUT_OF_RANGE)
+    );
+    // Size 0 and sizes beyond MAX_ODT_ENTRY_SIZE (7) are invalid.
+    assert_eq!(
+        s.handle_command(&write_daq(0xFF, 0, 0, 0x1000)).as_deref(),
+        Some(ERR_OUT_OF_RANGE)
+    );
+    assert_eq!(
+        s.handle_command(&write_daq(0xFF, 8, 0, 0x1000)).as_deref(),
+        Some(ERR_OUT_OF_RANGE)
+    );
+    // None of the rejected writes consumed the pointer.
+    assert_eq!(
+        s.handle_command(&write_daq(0xFF, 1, 0, 0x1000)).as_deref(),
+        Some(RES)
+    );
+}
+
+#[test]
+fn write_daq_validates_the_address_against_memory_bounds() {
+    // Validated at WRITE_DAQ time: entries always point into backed
+    // memory, so sampling later cannot fail.
+    let mut s = allocated_slave();
+    s.handle_command(&set_daq_ptr(0, 0, 0));
+    assert_eq!(
+        s.handle_command(&write_daq(0xFF, 1, 0, 0x2000)).as_deref(),
+        Some(ERR_OUT_OF_RANGE)
+    );
+    // The last two bytes exist, three run past the region end.
+    assert_eq!(
+        s.handle_command(&write_daq(0xFF, 3, 0, 0x100E)).as_deref(),
+        Some(ERR_OUT_OF_RANGE)
+    );
+    assert_eq!(
+        s.handle_command(&write_daq(0xFF, 2, 0, 0x100E)).as_deref(),
+        Some(RES)
+    );
+}
+
+#[test]
+fn truncated_daq_pointer_commands_are_syntax_errors() {
+    let mut s = allocated_slave();
+    for cmd in [&[0xE2u8, 0x00, 0x00][..], &[0xE1, 0xFF, 1, 0][..]] {
+        assert_eq!(
+            s.handle_command(cmd).as_deref(),
+            Some(&[0xFE, 0x21][..]),
+            "cmd {:#04x?}",
+            cmd[0]
+        );
+    }
+}
+
 #[test]
 fn truncated_allocation_commands_are_syntax_errors() {
     let mut s = slave_with_events();
