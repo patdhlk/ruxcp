@@ -106,7 +106,7 @@ Issues
 
 .. issue:: Typed registration API and zero-dep A2L generation
    :id: ISSUE_0007
-   :status: in-progress
+   :status: done
    :kind: feature
    :implements: REQ_0009
 
@@ -122,7 +122,7 @@ Issues
 
 .. issue:: Zero-dep A2L consumption for address layout
    :id: ISSUE_0008
-   :status: ready-for-agent
+   :status: in-progress
    :kind: feature
    :implements: REQ_0010
 
