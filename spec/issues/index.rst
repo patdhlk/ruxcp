@@ -26,7 +26,7 @@ Issues
 
 .. issue:: TCP transport behind the transport trait
    :id: ISSUE_0002
-   :status: in-progress
+   :status: done
    :kind: feature
    :implements: REQ_0002
 
@@ -41,7 +41,7 @@ Issues
 
 .. issue:: ASAM segment/page virtual memory model with calibration commands
    :id: ISSUE_0003
-   :status: ready-for-agent
+   :status: in-progress
    :kind: feature
    :implements: REQ_0003
 
