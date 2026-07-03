@@ -1,28 +1,46 @@
 //! ruxcp: an XCP slave (ASAM MCD-1 XCP) with virtualized memory for
 //! measurement and calibration of virtual ECUs.
 //!
-//! This facade re-exports the turnkey path — declare ASAM segments
-//! with pages and DAQ event channels, build a slave over them, keep a
-//! cheap cloneable [`SharedSlave`] handle for the vECU's sim loop,
-//! and serve the socket concurrently (swap in [`TcpServer`] for XCP
+//! This facade re-exports the turnkey path — declare segments, DAQ
+//! event channels, and typed measurements/characteristics on a
+//! [`Registry`] (ruxcp assigns the addresses), build the slave from
+//! it, serve the socket concurrently, and generate the matching A2L
+//! from the very same declarations (swap in [`TcpServer`] for XCP
 //! over TCP):
 //!
 //! ```no_run
-//! use ruxcp::{
-//!     EventChannel, PageAccess, PageSpec, SegmentedMemory, SharedSlave, Slave, UdpServer,
-//! };
+//! use ruxcp::{A2lConfig, PageAccess, PageSpec, Registry, SharedSlave, UdpServer, generate_a2l};
 //!
 //! # async fn serve() -> Result<(), Box<dyn std::error::Error>> {
-//! let memory = SegmentedMemory::builder()
-//!     .segment(0, 0x1000, 64, vec![PageSpec::blank(PageAccess::ReadWrite)])
-//!     .build()?;
-//! let slave = Slave::with_events(memory, vec![EventChannel::new(0, "10ms")]);
-//! let shared = SharedSlave::new(slave);
-//! let trigger = shared.clone();
+//! let mut reg = Registry::new();
+//! reg.segment(0, 0x1000, 64, vec![PageSpec::blank(PageAccess::ReadWrite)])?;
+//! reg.event(0, "10ms")?;
+//! let speed = reg.measurement::<f32>("speed", 0, &[0])?;
+//! let gain = reg.characteristic::<f32>("gain", 0)?;
+//!
+//! let shared = SharedSlave::new(reg.build_slave());
+//! let sim = shared.clone();
 //! let server = UdpServer::bind("0.0.0.0:5555").await?;
 //! tokio::spawn(server.serve(shared));
+//!
+//! let a2l = generate_a2l(
+//!     &reg,
+//!     &A2lConfig {
+//!         project: "vecu".into(),
+//!         module: "ecu".into(),
+//!         host: "192.0.2.1".into(),
+//!         udp_port: Some(5555),
+//!         tcp_port: None,
+//!     },
+//! );
+//! std::fs::write("vecu.a2l", a2l)?;
+//!
 //! // ... on the sim thread, once per 10ms step at sim time `t_us`:
-//! trigger.trigger_event(0, /* t_us */ 10_000)?;
+//! sim.with_slave(|s| {
+//!     let g: f32 = gain.get(s)?; // calibrated value, ECU view
+//!     speed.set(s, 3.6 * g) // update the measurement
+//! })?;
+//! sim.trigger_event(0, /* t_us */ 10_000)?; // sync point + sampling
 //! # Ok(())
 //! # }
 //! ```
