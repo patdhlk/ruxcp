@@ -6,6 +6,7 @@
 
 mod daq;
 mod memory;
+mod registry;
 mod segmented;
 mod slave;
 
@@ -13,8 +14,15 @@ pub use daq::{DAQ_QUEUE_CAPACITY, Direction, EventChannel, UnknownEvent};
 pub use memory::{
     Accessor, Memory, OutOfRange, PageError, SegmentInfo, StubMemory, WriteError, WriteTarget,
 };
+pub use registry::{
+    Conversion, EntryInfo, EntryOptions, Handle, Registry, RegistryError, Scalar, SegmentDecl,
+    XcpValue,
+};
 pub use segmented::{LayoutError, PageAccess, PageSpec, SegmentedMemory, SegmentedMemoryBuilder};
-pub use slave::{PENDING_WRITE_CAPACITY, Slave};
+pub use slave::{
+    MAX_CTO, MAX_DTO, PENDING_WRITE_CAPACITY, PROTOCOL_LAYER_VERSION, Slave,
+    TRANSPORT_LAYER_VERSION,
+};
 
 /// XCP command PIDs handled by this slave.
 pub mod cmd {
