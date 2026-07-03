@@ -581,18 +581,12 @@ fn memory_segment(ms: &Block, index: usize) -> Result<MemorySegment, ParseError>
     let number = segment
         .and_then(|s| s.scalars().first().copied().and_then(u8_of))
         .unwrap_or(index as u8);
-    let mut pages: Vec<Page> = segment
-        .map(|s| {
-            s.blocks("PAGE")
-                .map(|p| Page {
-                    writable: p.scalars().get(3).copied() != Some("XCP_WRITE_ACCESS_NOT_ALLOWED"),
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    if pages.is_empty() {
-        pages.push(Page { writable: true });
-    }
+    let pages = segment.map(pages).unwrap_or_default();
+    let pages = if pages.is_empty() {
+        vec![Page { writable: true }]
+    } else {
+        pages
+    };
     Ok(MemorySegment {
         name,
         number,
@@ -600,6 +594,34 @@ fn memory_segment(ms: &Block, index: usize) -> Result<MemorySegment, ParseError>
         length,
         pages,
     })
+}
+
+/// The PAGE permissions of a SEGMENT block. Page numbers are vector
+/// indices in the model, but files may list pages in any order
+/// (FLASH reference page first is common): when the declared PAGE
+/// numbers form exactly 0..n, pages are placed by number; otherwise
+/// declaration order is kept.
+fn pages(segment: &Block) -> Vec<Page> {
+    let declared: Vec<(Option<u8>, Page)> = segment
+        .blocks("PAGE")
+        .map(|p| {
+            let scalars = p.scalars();
+            (
+                scalars.first().copied().and_then(u8_of),
+                Page {
+                    writable: scalars.get(3).copied() != Some("XCP_WRITE_ACCESS_NOT_ALLOWED"),
+                },
+            )
+        })
+        .collect();
+    let mut by_number = vec![None; declared.len()];
+    for (number, page) in &declared {
+        match number.map(usize::from) {
+            Some(n) if n < by_number.len() && by_number[n].is_none() => by_number[n] = Some(*page),
+            _ => return declared.into_iter().map(|(_, page)| page).collect(),
+        }
+    }
+    by_number.into_iter().flatten().collect()
 }
 
 /// Hex (`0x…`) or decimal unsigned number.
