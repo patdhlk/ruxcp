@@ -237,7 +237,9 @@ fn slave_download_to_a_rom_page_is_err_write_protected() {
     // SET_MTA into the ROM segment, then DOWNLOAD.
     s.handle_command(&[0xF6, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00]);
     let resp = s.handle_command(&[0xF0, 0x02, 0x00, 0x00]);
-    assert_eq!(resp.as_deref(), Some(&[0xFE, 0x30][..]));
+    // ERR_WRITE_PROTECTED is 0x23 per the ASAM MCD-1 XCP error code
+    // table (0x30 is ERR_MEMORY_OVERFLOW).
+    assert_eq!(resp.as_deref(), Some(&[0xFE, 0x23][..]));
     // The page is untouched and the MTA did not advance: an UPLOAD
     // still reads the reference contents from the segment base.
     let resp = s.handle_command(&[0xF5, 0x04]);
@@ -276,7 +278,7 @@ fn slave_modify_bits_on_a_rom_page_is_err_write_protected() {
     s.handle_command(&[0xFF, 0x00]);
     s.handle_command(&[0xF6, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00]);
     let resp = s.handle_command(&[0xEC, 0x00, 0xFF, 0xFF, 0xFF, 0xFF]);
-    assert_eq!(resp.as_deref(), Some(&[0xFE, 0x30][..]));
+    assert_eq!(resp.as_deref(), Some(&[0xFE, 0x23][..]));
     // The reference page is untouched.
     let resp = s.handle_command(&[0xF5, 0x04]);
     assert_eq!(resp.as_deref(), Some(&[0xFF, 0xCA, 0xFE, 0xBA, 0xBE][..]));

@@ -35,6 +35,6 @@ pub mod err {
     pub const CMD_UNKNOWN: u8 = 0x20;
     pub const CMD_SYNTAX: u8 = 0x21;
     pub const OUT_OF_RANGE: u8 = 0x22;
+    pub const WRITE_PROTECTED: u8 = 0x23;
     pub const SEQUENCE: u8 = 0x29;
-    pub const WRITE_PROTECTED: u8 = 0x30;
 }
