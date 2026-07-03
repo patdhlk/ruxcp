@@ -8,7 +8,7 @@ Issues
 
 .. issue:: Tracer bullet: UDP transport + sans-io core, CONNECT to UPLOAD round trip
    :id: ISSUE_0001
-   :status: in-progress
+   :status: done
    :kind: feature
    :implements: REQ_0001
 
@@ -26,7 +26,7 @@ Issues
 
 .. issue:: TCP transport behind the transport trait
    :id: ISSUE_0002
-   :status: ready-for-agent
+   :status: in-progress
    :kind: feature
    :implements: REQ_0002
 
