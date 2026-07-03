@@ -1,9 +1,12 @@
-//! Zero-dependency ASAM MCD-2 MC (A2L) handling (ADR_0006, REQ_0009).
+//! Zero-dependency ASAM MCD-2 MC (A2L) handling (ADR_0006, REQ_0009,
+//! REQ_0010).
 //!
 //! This crate speaks only its own plain description structs — no
 //! external crates and no workspace crates: callers (the `ruxcp`
 //! facade) map their registry into an [`A2l`] value and
-//! [`A2l::emit`] it. The emitted dialect is the honest subset a
+//! [`A2l::emit`] it, or read an existing file back into the same
+//! model with [`A2l::parse`] to mimic a real ECU's memory layout.
+//! The emitted dialect is the honest subset a
 //! standard master needs to connect, measure and calibrate: the
 //! PROJECT/HEADER/MODULE skeleton, MOD_COMMON, MOD_PAR with
 //! MEMORY_SEGMENTs (page permissions in IF_DATA XCP),
