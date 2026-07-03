@@ -153,3 +153,197 @@ fn malformed_memory_segment_is_an_error_with_its_line() {
     let err = A2l::parse(text).unwrap_err();
     assert_eq!(err.line(), 4);
 }
+
+// ---- slice 3: entries, conversions, events, protocol, transports ----
+
+use ruxcp_a2l::{
+    Characteristic, Conversion, DataType, Event, Measurement, MemorySegment, TransportIp,
+};
+
+/// A description exercising every parsed field: two segments, two
+/// events, measurements with identity/unit-less/linear conversions,
+/// characteristics with and without COMPU_METHODs, both transports.
+fn rich() -> A2l {
+    A2l {
+        project: "vecu".into(),
+        module: "ecu".into(),
+        segments: vec![
+            MemorySegment {
+                name: "SEG_0".into(),
+                number: 0,
+                address: 0x1000,
+                length: 0x40,
+                pages: vec![Page { writable: true }],
+            },
+            MemorySegment {
+                name: "SEG_1".into(),
+                number: 1,
+                address: 0x2000,
+                length: 0x10,
+                pages: vec![Page { writable: true }, Page { writable: false }],
+            },
+        ],
+        events: vec![
+            Event {
+                id: 0,
+                name: "10ms".into(),
+            },
+            Event {
+                id: 3,
+                name: "sync".into(),
+            },
+        ],
+        measurements: vec![
+            Measurement {
+                name: "speed".into(),
+                datatype: DataType::Float32Ieee,
+                address: 0x1000,
+                unit: Some("km/h".into()),
+                lower_limit: 0.0,
+                upper_limit: 250.0,
+                conversion: Conversion::Identity,
+                events: vec![0, 3],
+            },
+            Measurement {
+                name: "rpm".into(),
+                datatype: DataType::Uword,
+                address: 0x1004,
+                unit: None,
+                lower_limit: 0.0,
+                upper_limit: 65535.0,
+                conversion: Conversion::Identity,
+                events: vec![0],
+            },
+            Measurement {
+                name: "temp".into(),
+                datatype: DataType::Sword,
+                address: 0x1006,
+                unit: Some("degC".into()),
+                lower_limit: -40.0,
+                upper_limit: 150.0,
+                conversion: Conversion::Linear {
+                    factor: 0.1,
+                    offset: -40.0,
+                },
+                events: vec![],
+            },
+        ],
+        characteristics: vec![
+            Characteristic {
+                name: "gain".into(),
+                datatype: DataType::Float32Ieee,
+                address: 0x2000,
+                unit: None,
+                lower_limit: -10.0,
+                upper_limit: 10.0,
+                conversion: Conversion::Linear {
+                    factor: 0.5,
+                    offset: 1.0,
+                },
+            },
+            Characteristic {
+                name: "bias".into(),
+                datatype: DataType::Sbyte,
+                address: 0x2004,
+                unit: None,
+                lower_limit: -128.0,
+                upper_limit: 127.0,
+                conversion: Conversion::Identity,
+            },
+        ],
+        max_cto: 8,
+        max_dto: 8,
+        udp: Some(TransportIp {
+            address: "192.0.2.1".into(),
+            port: 5555,
+        }),
+        tcp: Some(TransportIp {
+            address: "192.0.2.1".into(),
+            port: 5556,
+        }),
+    }
+}
+
+#[test]
+fn emit_parse_round_trips_the_whole_description_model() {
+    let fixture = rich();
+    let parsed = A2l::parse(&fixture.emit()).expect("the canonical emit parses");
+    assert_eq!(parsed, fixture);
+}
+
+#[test]
+fn entries_that_cannot_be_modeled_are_skipped_not_errors() {
+    let text = "\
+/begin PROJECT p \"\"
+  /begin MODULE m \"\"
+    /begin RECORD_LAYOUT RL_MAP FNC_VALUES 1 UBYTE COLUMN_DIR DIRECT /end RECORD_LAYOUT
+    /begin CHARACTERISTIC map \"a map\" MAP 0x4000 RL_MAP 0 NO_COMPU_METHOD 0 255
+    /end CHARACTERISTIC
+    /begin CHARACTERISTIC lost \"unknown layout\" VALUE 0x4100 RL_MISSING 0 NO_COMPU_METHOD 0 1
+    /end CHARACTERISTIC
+    /begin MEASUREMENT no_addr \"no ECU_ADDRESS\" UBYTE NO_COMPU_METHOD 0 0 0 255
+    /end MEASUREMENT
+    /begin MEASUREMENT blob \"unmodeled datatype\" A_BLOB NO_COMPU_METHOD 0 0 0 1
+      ECU_ADDRESS 0x5000
+    /end MEASUREMENT
+    /begin MEASUREMENT ok \"kept\" UBYTE NO_COMPU_METHOD 0 0 0 255
+      ECU_ADDRESS 0x5001
+    /end MEASUREMENT
+  /end MODULE
+/end PROJECT
+";
+    let a2l = A2l::parse(text).unwrap();
+    assert!(a2l.characteristics.is_empty());
+    assert_eq!(a2l.measurements.len(), 1);
+    assert_eq!(a2l.measurements[0].name, "ok");
+    assert_eq!(a2l.measurements[0].address, 0x5001);
+}
+
+#[test]
+fn linear_compu_method_and_protocol_layer_are_extracted() {
+    let text = "\
+/begin PROJECT p \"\"
+  /begin MODULE m \"\"
+    /begin COMPU_METHOD CM_x \"\" LINEAR \"%4.2\" \"rpm\"
+      COEFFS_LINEAR 2 5
+    /end COMPU_METHOD
+    /begin MEASUREMENT x \"\" UWORD CM_x 0 0 0 100
+      ECU_ADDRESS 0x100
+    /end MEASUREMENT
+    /begin IF_DATA XCP
+      /begin PROTOCOL_LAYER
+        0x0100 1000 200 200 200 200 200 200 0x10 0x0200 BYTE_ORDER_MSB_LAST ADDRESS_GRANULARITY_BYTE
+      /end PROTOCOL_LAYER
+    /end IF_DATA
+  /end MODULE
+/end PROJECT
+";
+    let a2l = A2l::parse(text).unwrap();
+    assert_eq!(a2l.max_cto, 0x10);
+    assert_eq!(a2l.max_dto, 0x200);
+    let x = &a2l.measurements[0];
+    assert_eq!(x.unit.as_deref(), Some("rpm"));
+    assert_eq!(
+        x.conversion,
+        Conversion::Linear {
+            factor: 2.0,
+            offset: 5.0
+        }
+    );
+}
+
+#[test]
+fn unresolvable_conversion_refs_fall_back_to_identity() {
+    let text = "\
+/begin PROJECT p \"\"
+  /begin MODULE m \"\"
+    /begin MEASUREMENT x \"\" UBYTE CM_NOWHERE 0 0 0 255
+      ECU_ADDRESS 0x100
+    /end MEASUREMENT
+  /end MODULE
+/end PROJECT
+";
+    let a2l = A2l::parse(text).unwrap();
+    assert_eq!(a2l.measurements[0].conversion, Conversion::Identity);
+    assert_eq!(a2l.measurements[0].unit, None);
+}

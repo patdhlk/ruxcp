@@ -75,6 +75,21 @@ impl DataType {
         }
     }
 
+    /// The datatype for an A2L datatype keyword.
+    pub fn from_keyword(keyword: &str) -> Option<Self> {
+        Some(match keyword {
+            "UBYTE" => Self::Ubyte,
+            "SBYTE" => Self::Sbyte,
+            "UWORD" => Self::Uword,
+            "SWORD" => Self::Sword,
+            "ULONG" => Self::Ulong,
+            "SLONG" => Self::Slong,
+            "FLOAT32_IEEE" => Self::Float32Ieee,
+            "FLOAT64_IEEE" => Self::Float64Ieee,
+            _ => return None,
+        })
+    }
+
     /// The canonical RECORD_LAYOUT name for a scalar VALUE
     /// characteristic of this datatype (`RL_<keyword>`).
     pub fn record_layout(self) -> String {

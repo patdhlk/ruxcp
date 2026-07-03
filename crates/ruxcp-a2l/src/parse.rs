@@ -239,6 +239,17 @@ impl Block {
             })
             .collect()
     }
+
+    /// The scalar item right after the scalar keyword `key`
+    /// (`ECU_ADDRESS 0x1234` style keyword parameters).
+    pub fn word_after(&self, key: &str) -> Option<&str> {
+        let scalars = self.scalars();
+        scalars
+            .iter()
+            .position(|&s| s == key)
+            .and_then(|i| scalars.get(i + 1))
+            .copied()
+    }
 }
 
 /// Parses the whole input into the top-level item sequence, checking
@@ -308,7 +319,9 @@ pub(crate) fn parse_items(text: &str) -> Result<Vec<Item>, ParseError> {
 
 // ---- extraction: block tree -> description model ----
 
-use crate::{A2l, MemorySegment, Page};
+use crate::{
+    A2l, Characteristic, Conversion, DataType, Event, Measurement, MemorySegment, Page, TransportIp,
+};
 
 /// MAX_CTO assumed when the file carries no PROTOCOL_LAYER.
 const DEFAULT_MAX_CTO: u8 = 8;
@@ -318,14 +331,27 @@ const DEFAULT_MAX_DTO: u16 = 8;
 impl A2l {
     /// Parses A2L text into the description model (REQ_0010).
     ///
-    /// Extraction is scoped to what ruxcp models: PROJECT/MODULE
-    /// names, MOD_PAR MEMORY_SEGMENTs (address, length, and — where
-    /// a nested IF_DATA SEGMENT block exists at any wrapper depth —
-    /// segment number and PAGE write permissions). A segment without
-    /// IF_DATA SEGMENT info gets its declaration index as number and
-    /// one writable page. Everything else in the file — vendor
-    /// IF_DATA, unknown blocks and keywords — is skipped, never an
-    /// error; [`ParseError`] is reserved for malformed surface
+    /// Extraction is scoped to what ruxcp models:
+    ///
+    /// - PROJECT/MODULE names;
+    /// - MOD_PAR MEMORY_SEGMENTs: address, length, and — where a
+    ///   nested IF_DATA SEGMENT block exists at any wrapper depth —
+    ///   segment number and PAGE write permissions; a segment
+    ///   without that info gets its declaration index as number and
+    ///   one writable page;
+    /// - MEASUREMENTs with a modeled scalar datatype and an
+    ///   ECU_ADDRESS, plus their IF_DATA DAQ_EVENT event lists;
+    /// - scalar VALUE CHARACTERISTICs whose RECORD_LAYOUT resolves
+    ///   to a modeled FNC_VALUES datatype;
+    /// - units and conversions through COMPU_METHODs (IDENTICAL,
+    ///   RAT_FUNC with linear COEFFS, LINEAR with COEFFS_LINEAR;
+    ///   anything else degrades to [`Conversion::Identity`]);
+    /// - the module IF_DATA XCP: PROTOCOL_LAYER MAX_CTO/MAX_DTO,
+    ///   DAQ EVENT channels, XCP_ON_UDP_IP / XCP_ON_TCP_IP.
+    ///
+    /// Entries that cannot be modeled are skipped, as is everything
+    /// else in the file — vendor IF_DATA, unknown blocks and
+    /// keywords. [`ParseError`] is reserved for malformed surface
     /// syntax and unusable MEMORY_SEGMENT declarations.
     pub fn parse(text: &str) -> Result<Self, ParseError> {
         let items = parse_items(text)?;
@@ -342,19 +368,183 @@ impl A2l {
                 .collect::<Result<_, _>>()?,
             None => Vec::new(),
         };
+
+        // Reference tables entries resolve against.
+        let layouts: Vec<(String, DataType)> = module
+            .blocks("RECORD_LAYOUT")
+            .filter_map(record_layout)
+            .collect();
+        let methods: Vec<(String, (Option<String>, Conversion))> = module
+            .blocks("COMPU_METHOD")
+            .filter_map(compu_method)
+            .collect();
+        let lookup = |name: &str| -> (Option<String>, Conversion) {
+            methods
+                .iter()
+                .find(|(n, _)| n == name)
+                .map(|(_, uc)| uc.clone())
+                .unwrap_or((None, Conversion::Identity))
+        };
+
+        // Module-level IF_DATA XCP, searched through vendor wrappers.
+        let xcp = |keyword: &str| module.blocks("IF_DATA").find_map(|b| b.find(keyword));
+        let protocol = xcp("PROTOCOL_LAYER").map(Block::scalars);
+        let field = |at: usize| protocol.as_ref().and_then(|s| s.get(at).copied());
+        let events = xcp("DAQ")
+            .map(|daq| daq.blocks("EVENT").filter_map(event).collect())
+            .unwrap_or_default();
+        let transport = |keyword: &str| {
+            let block = xcp(keyword)?;
+            Some(TransportIp {
+                port: block.scalars().get(1).copied().and_then(u16_of)?,
+                address: block.word_after("ADDRESS")?.to_string(),
+            })
+        };
+
         Ok(Self {
             project: ident(project, "PROJECT")?,
             module: ident(module, "MODULE")?,
             segments,
-            events: Vec::new(),
-            measurements: Vec::new(),
-            characteristics: Vec::new(),
-            max_cto: DEFAULT_MAX_CTO,
-            max_dto: DEFAULT_MAX_DTO,
-            udp: None,
-            tcp: None,
+            events,
+            measurements: module
+                .blocks("MEASUREMENT")
+                .filter_map(|m| measurement(m, &lookup))
+                .collect(),
+            characteristics: module
+                .blocks("CHARACTERISTIC")
+                .filter_map(|c| characteristic(c, &layouts, &lookup))
+                .collect(),
+            max_cto: field(8).and_then(u8_of).unwrap_or(DEFAULT_MAX_CTO),
+            max_dto: field(9).and_then(u16_of).unwrap_or(DEFAULT_MAX_DTO),
+            udp: transport("XCP_ON_UDP_IP"),
+            tcp: transport("XCP_ON_TCP_IP"),
         })
     }
+}
+
+/// One RECORD_LAYOUT, if it is a scalar FNC_VALUES layout of a
+/// modeled datatype: `name … FNC_VALUES pos datatype …`.
+fn record_layout(rl: &Block) -> Option<(String, DataType)> {
+    let scalars = rl.scalars();
+    let fnc = scalars.iter().position(|&s| s == "FNC_VALUES")?;
+    let datatype = DataType::from_keyword(scalars.get(fnc + 2)?)?;
+    Some(((*scalars.first()?).to_string(), datatype))
+}
+
+/// One COMPU_METHOD: `name "desc" type "format" "unit" …`. IDENTICAL
+/// is identity; RAT_FUNC with linear COEFFS `0 b c 0 0 f` maps to
+/// `phys = (f/b)·raw − c/b`; LINEAR's COEFFS_LINEAR `a b` maps to
+/// `phys = a·raw + b`; anything else degrades to identity (with the
+/// declared unit kept).
+fn compu_method(cm: &Block) -> Option<(String, (Option<String>, Conversion))> {
+    let scalars = cm.scalars();
+    let name = (*scalars.first()?).to_string();
+    let unit = scalars
+        .get(4)
+        .copied()
+        .filter(|u| !u.is_empty())
+        .map(str::to_string);
+    let numbers_after = |key: &str, n: usize| -> Option<Vec<f64>> {
+        let at = scalars.iter().position(|&s| s == key)?;
+        let numbers: Vec<f64> = scalars[at + 1..]
+            .iter()
+            .take(n)
+            .filter_map(|s| f64_of(s))
+            .collect();
+        (numbers.len() == n).then_some(numbers)
+    };
+    let conversion = match *scalars.get(2)? {
+        "RAT_FUNC" => match numbers_after("COEFFS", 6).as_deref() {
+            Some(&[0.0, b, c, 0.0, 0.0, f]) if b != 0.0 => Conversion::Linear {
+                factor: f / b,
+                offset: -c / b,
+            },
+            _ => Conversion::Identity,
+        },
+        "LINEAR" => match numbers_after("COEFFS_LINEAR", 2).as_deref() {
+            Some(&[a, b]) => Conversion::Linear {
+                factor: a,
+                offset: b,
+            },
+            _ => Conversion::Identity,
+        },
+        _ => Conversion::Identity,
+    };
+    Some((name, (unit, conversion)))
+}
+
+/// One MEASUREMENT, if its datatype is modeled and it carries an
+/// ECU_ADDRESS: `name "desc" datatype conversion resolution accuracy
+/// lower upper` plus keyword parameters and IF_DATA.
+fn measurement(
+    m: &Block,
+    lookup: &impl Fn(&str) -> (Option<String>, Conversion),
+) -> Option<Measurement> {
+    let scalars = m.scalars();
+    let datatype = DataType::from_keyword(scalars.get(2)?)?;
+    let address = m.word_after("ECU_ADDRESS").and_then(u32_of)?;
+    let (unit, conversion) = lookup(scalars.get(3)?);
+    let events = m
+        .find("DAQ_EVENT")
+        .map(|de| {
+            let scalars = de.scalars();
+            scalars
+                .iter()
+                .zip(scalars.iter().skip(1))
+                .filter(|(key, _)| **key == "EVENT")
+                .filter_map(|(_, id)| u16_of(id))
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(Measurement {
+        name: (*scalars.first()?).to_string(),
+        datatype,
+        address,
+        unit,
+        lower_limit: scalars.get(6).and_then(|s| f64_of(s)).unwrap_or(0.0),
+        upper_limit: scalars.get(7).and_then(|s| f64_of(s)).unwrap_or(0.0),
+        conversion,
+        events,
+    })
+}
+
+/// One CHARACTERISTIC, if it is a scalar VALUE whose RECORD_LAYOUT
+/// resolves to a modeled datatype: `name "desc" VALUE address
+/// record_layout maxdiff conversion lower upper`.
+fn characteristic(
+    c: &Block,
+    layouts: &[(String, DataType)],
+    lookup: &impl Fn(&str) -> (Option<String>, Conversion),
+) -> Option<Characteristic> {
+    let scalars = c.scalars();
+    if *scalars.get(2)? != "VALUE" {
+        return None;
+    }
+    let address = scalars.get(3).copied().and_then(u32_of)?;
+    let layout = *scalars.get(4)?;
+    let datatype = layouts
+        .iter()
+        .find(|(name, _)| name == layout)
+        .map(|(_, dt)| *dt)?;
+    let (unit, conversion) = lookup(scalars.get(6)?);
+    Some(Characteristic {
+        name: (*scalars.first()?).to_string(),
+        datatype,
+        address,
+        unit,
+        lower_limit: scalars.get(7).and_then(|s| f64_of(s)).unwrap_or(0.0),
+        upper_limit: scalars.get(8).and_then(|s| f64_of(s)).unwrap_or(0.0),
+        conversion,
+    })
+}
+
+/// One DAQ EVENT block: `"name" "short" number …`.
+fn event(e: &Block) -> Option<Event> {
+    let scalars = e.scalars();
+    Some(Event {
+        id: scalars.get(2).copied().and_then(u16_of)?,
+        name: (*scalars.first()?).to_string(),
+    })
 }
 
 /// First top-level block with the given keyword.
@@ -426,6 +616,15 @@ fn u32_of(s: &str) -> Option<u32> {
 
 fn u8_of(s: &str) -> Option<u8> {
     u64_of(s)?.try_into().ok()
+}
+
+fn u16_of(s: &str) -> Option<u16> {
+    u64_of(s)?.try_into().ok()
+}
+
+/// Decimal/scientific float, or a hex word.
+fn f64_of(s: &str) -> Option<f64> {
+    s.parse().ok().or_else(|| u64_of(s).map(|v| v as f64))
 }
 
 #[cfg(test)]
