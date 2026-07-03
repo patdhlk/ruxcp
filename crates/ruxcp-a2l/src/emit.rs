@@ -52,6 +52,7 @@ impl A2l {
         for m in &self.measurements {
             measurement(&mut w, m);
         }
+        self.if_data_xcp(&mut w);
         w.end("MODULE");
         w.end("PROJECT");
         w.out
@@ -160,6 +161,56 @@ impl A2l {
                 }
             }
         }
+    }
+}
+
+impl A2l {
+    /// The module-level IF_DATA XCP: PROTOCOL_LAYER (XCP 1.0,
+    /// generous default timeouts, MAX_CTO/MAX_DTO, Intel byte order,
+    /// byte address granularity), the dynamic-DAQ section with the
+    /// event channels, and one transport block per served transport.
+    fn if_data_xcp(&self, w: &mut Writer) {
+        w.begin("IF_DATA XCP");
+        w.begin("PROTOCOL_LAYER");
+        w.line(&format!(
+            "0x0100 1000 200 200 200 200 200 200 0x{:02X} 0x{:04X} \
+             BYTE_ORDER_MSB_LAST ADDRESS_GRANULARITY_BYTE",
+            self.max_cto, self.max_dto
+        ));
+        w.end("PROTOCOL_LAYER");
+        w.begin("DAQ");
+        // Dynamic DAQ only (ADR_0008): MAX_DAQ 0, MIN_DAQ 0,
+        // absolute ODT identification, byte granularity, at most
+        // MAX_DTO - 1 payload bytes per ODT entry.
+        w.line(&format!(
+            "DYNAMIC 0x0000 0x{:04X} 0x0000 OPTIMISATION_TYPE_DEFAULT \
+             ADDRESS_EXTENSION_FREE IDENTIFICATION_FIELD_TYPE_ABSOLUTE \
+             GRANULARITY_ODT_ENTRY_SIZE_DAQ_BYTE 0x{:02X} NO_OVERLOAD_INDICATION",
+            self.events.len(),
+            self.max_dto - 1
+        ));
+        // 1 tick per unit, 4-byte timestamps, 1 microsecond — the
+        // vECU sim time of trigger_event/GET_DAQ_CLOCK.
+        w.line("TIMESTAMP_SUPPORTED 0x0001 SIZE_DWORD UNIT_1US");
+        for event in &self.events {
+            let short: String = event.name.chars().take(8).collect();
+            w.begin(&format!(
+                "EVENT \"{}\" \"{short}\" 0x{:04X} DAQ 0xFF 0x00 0x00 0x00",
+                event.name, event.id
+            ));
+            w.end("EVENT");
+        }
+        w.end("DAQ");
+        for (keyword, transport) in [("XCP_ON_UDP_IP", &self.udp), ("XCP_ON_TCP_IP", &self.tcp)] {
+            if let Some(t) = transport {
+                w.begin(&format!(
+                    "{keyword} 0x0100 {} ADDRESS \"{}\"",
+                    t.port, t.address
+                ));
+                w.end(keyword);
+            }
+        }
+        w.end("IF_DATA");
     }
 }
 

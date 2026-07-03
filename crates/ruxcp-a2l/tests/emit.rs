@@ -206,3 +206,40 @@ fn emits_scalar_value_characteristic_blocks() {
          \x20   /end CHARACTERISTIC\n",
     );
 }
+
+#[test]
+fn emits_module_if_data_with_protocol_layer_daq_and_transports() {
+    let text = fixture().emit();
+    assert_block(
+        &text,
+        "    /begin IF_DATA XCP\n\
+         \x20     /begin PROTOCOL_LAYER\n\
+         \x20       0x0100 1000 200 200 200 200 200 200 0x08 0x0008 BYTE_ORDER_MSB_LAST ADDRESS_GRANULARITY_BYTE\n\
+         \x20     /end PROTOCOL_LAYER\n\
+         \x20     /begin DAQ\n\
+         \x20       DYNAMIC 0x0000 0x0001 0x0000 OPTIMISATION_TYPE_DEFAULT ADDRESS_EXTENSION_FREE IDENTIFICATION_FIELD_TYPE_ABSOLUTE GRANULARITY_ODT_ENTRY_SIZE_DAQ_BYTE 0x07 NO_OVERLOAD_INDICATION\n\
+         \x20       TIMESTAMP_SUPPORTED 0x0001 SIZE_DWORD UNIT_1US\n\
+         \x20       /begin EVENT \"10ms\" \"10ms\" 0x0000 DAQ 0xFF 0x00 0x00 0x00\n\
+         \x20       /end EVENT\n\
+         \x20     /end DAQ\n\
+         \x20     /begin XCP_ON_UDP_IP 0x0100 5555 ADDRESS \"127.0.0.1\"\n\
+         \x20     /end XCP_ON_UDP_IP\n\
+         \x20     /begin XCP_ON_TCP_IP 0x0100 5556 ADDRESS \"127.0.0.1\"\n\
+         \x20     /end XCP_ON_TCP_IP\n\
+         \x20   /end IF_DATA\n\
+         \x20 /end MODULE\n",
+    );
+}
+
+#[test]
+fn omits_absent_transports_and_truncates_event_short_names() {
+    let mut a2l = fixture();
+    a2l.tcp = None;
+    a2l.events[0].name = "a_rather_long_event_name".into();
+    let text = a2l.emit();
+    assert!(!text.contains("XCP_ON_TCP_IP"));
+    assert_block(
+        &text,
+        "        /begin EVENT \"a_rather_long_event_name\" \"a_rather\" 0x0000 DAQ 0xFF 0x00 0x00 0x00\n",
+    );
+}
