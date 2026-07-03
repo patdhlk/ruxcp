@@ -25,7 +25,7 @@
 //!   numbers as `0x%02X`, event channel numbers as `0x%04X`,
 //!   MAX_CTO as `0x%02X` and MAX_DTO as `0x%04X`; ports and
 //!   alignments in decimal;
-//! - limits and conversion coefficients via [`fmt_num`]: shortest
+//! - limits and conversion coefficients via `fmt_num`: shortest
 //!   `{}` float formatting, switching to `{:e}` at magnitudes
 //!   ≥ 1e15 or < 1e-6;
 //! - block order inside MODULE: MOD_COMMON, MOD_PAR, RECORD_LAYOUTs

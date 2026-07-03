@@ -10,3 +10,6 @@ members = [
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
+
+[workspace.lints.rustdoc]
+broken_intra_doc_links = "deny"

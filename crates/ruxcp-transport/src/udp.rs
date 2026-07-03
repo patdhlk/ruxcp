@@ -13,7 +13,7 @@ use crate::shared::SharedSlave;
 /// Upper bound for one incoming datagram; generous next to MAX_CTO.
 const RECV_BUF_LEN: usize = 1500;
 
-/// A UDP server driving one sans-io [`Slave`].
+/// A UDP server driving one sans-io [`ruxcp_core::Slave`].
 ///
 /// Single-master: the server locks onto the peer address of the
 /// datagram that establishes the session (CONNECT) and ignores all

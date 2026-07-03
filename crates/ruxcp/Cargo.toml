@@ -10,3 +10,6 @@ ruxcp-transport = { path = "../ruxcp-transport" }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "net", "macros", "time"] }
+
+[lints]
+workspace = true
