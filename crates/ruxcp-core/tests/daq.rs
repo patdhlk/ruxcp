@@ -371,6 +371,190 @@ fn write_daq_validates_the_address_against_memory_bounds() {
     );
 }
 
+// --- Slice 4: list mode, start/stop, FIRST_PID -----------------------
+
+const MODE_TIMESTAMP: u8 = 0x10;
+
+fn set_daq_list_mode(mode: u8, daq: u16, event: u16, prescaler: u8, priority: u8) -> Vec<u8> {
+    let [d0, d1] = daq.to_le_bytes();
+    let [e0, e1] = event.to_le_bytes();
+    vec![0xE0, mode, d0, d1, e0, e1, prescaler, priority]
+}
+fn start_stop_daq_list(mode: u8, daq: u16) -> Vec<u8> {
+    let [d0, d1] = daq.to_le_bytes();
+    vec![0xDE, mode, d0, d1]
+}
+fn start_stop_synch(mode: u8) -> Vec<u8> {
+    vec![0xDD, mode]
+}
+
+/// Two allocated lists: list 0 with 2 ODTs (1 entry each), list 1
+/// with 1 ODT (2 entries), all entries written.
+fn configured_slave() -> Slave<StubMemory> {
+    let mut s = slave_with_events();
+    s.handle_command(&free_daq());
+    s.handle_command(&alloc_daq(2));
+    s.handle_command(&alloc_odt(0, 2));
+    s.handle_command(&alloc_odt(1, 1));
+    s.handle_command(&alloc_odt_entry(0, 0, 1));
+    s.handle_command(&alloc_odt_entry(0, 1, 1));
+    s.handle_command(&alloc_odt_entry(1, 0, 2));
+    s.handle_command(&set_daq_ptr(0, 0, 0));
+    s.handle_command(&write_daq(0xFF, 2, 0, 0x1000));
+    s.handle_command(&set_daq_ptr(0, 1, 0));
+    s.handle_command(&write_daq(0xFF, 1, 0, 0x1002));
+    s.handle_command(&set_daq_ptr(1, 0, 0));
+    s.handle_command(&write_daq(0xFF, 1, 0, 0x1003));
+    s.handle_command(&write_daq(0xFF, 2, 0, 0x1004));
+    s
+}
+
+#[test]
+fn set_daq_list_mode_assigns_a_declared_event_and_reads_back() {
+    let mut s = configured_slave();
+    assert_eq!(
+        s.handle_command(&set_daq_list_mode(MODE_TIMESTAMP, 0, 1, 2, 5))
+            .as_deref(),
+        Some(RES)
+    );
+    // GET_DAQ_LIST_MODE: mode, 2 reserved, event (u16 LE), prescaler,
+    // priority.
+    assert_eq!(
+        s.handle_command(&[0xDF, 0x00, 0x00, 0x00]).as_deref(),
+        Some(&[0xFF, MODE_TIMESTAMP, 0x00, 0x00, 0x01, 0x00, 2, 5][..])
+    );
+}
+
+#[test]
+fn set_daq_list_mode_with_an_undeclared_event_is_out_of_range() {
+    let mut s = configured_slave();
+    assert_eq!(
+        s.handle_command(&set_daq_list_mode(0x00, 0, 9, 1, 0))
+            .as_deref(),
+        Some(ERR_OUT_OF_RANGE)
+    );
+}
+
+#[test]
+fn set_daq_list_mode_rejects_stim_pid_off_and_zero_prescaler() {
+    let mut s = configured_slave();
+    // DIRECTION = STIM (bit 1): carried in the data model, but STIM
+    // is not advertised — rejected as out of range.
+    assert_eq!(
+        s.handle_command(&set_daq_list_mode(0x02, 0, 0, 1, 0))
+            .as_deref(),
+        Some(ERR_OUT_OF_RANGE)
+    );
+    // PID_OFF (bit 5) is not supported with absolute ODT numbering.
+    assert_eq!(
+        s.handle_command(&set_daq_list_mode(0x20, 0, 0, 1, 0))
+            .as_deref(),
+        Some(ERR_OUT_OF_RANGE)
+    );
+    // A prescaler of 0 can never fire.
+    assert_eq!(
+        s.handle_command(&set_daq_list_mode(0x00, 0, 0, 0, 0))
+            .as_deref(),
+        Some(ERR_OUT_OF_RANGE)
+    );
+    // An unknown DAQ list is out of range too.
+    assert_eq!(
+        s.handle_command(&set_daq_list_mode(0x00, 2, 0, 1, 0))
+            .as_deref(),
+        Some(ERR_OUT_OF_RANGE)
+    );
+}
+
+#[test]
+fn start_stop_daq_list_answers_the_absolute_first_pid() {
+    let mut s = configured_slave();
+    s.handle_command(&set_daq_list_mode(0x00, 0, 0, 1, 0));
+    s.handle_command(&set_daq_list_mode(0x00, 1, 0, 1, 0));
+    // Absolute ODT numbering: list 0 owns PIDs 0..=1, list 1 PID 2.
+    assert_eq!(
+        s.handle_command(&start_stop_daq_list(1, 1)).as_deref(),
+        Some(&[0xFF, 0x02][..])
+    );
+    assert_eq!(
+        s.handle_command(&start_stop_daq_list(1, 0)).as_deref(),
+        Some(&[0xFF, 0x00][..])
+    );
+    // Stop answers with FIRST_PID as well.
+    assert_eq!(
+        s.handle_command(&start_stop_daq_list(0, 0)).as_deref(),
+        Some(&[0xFF, 0x00][..])
+    );
+}
+
+#[test]
+fn starting_a_list_whose_mode_was_never_set_is_a_sequence_error() {
+    let mut s = configured_slave();
+    assert_eq!(
+        s.handle_command(&start_stop_daq_list(1, 0)).as_deref(),
+        Some(ERR_SEQUENCE)
+    );
+}
+
+#[test]
+fn start_stop_daq_list_on_an_unknown_list_is_out_of_range() {
+    let mut s = configured_slave();
+    assert_eq!(
+        s.handle_command(&start_stop_daq_list(1, 2)).as_deref(),
+        Some(ERR_OUT_OF_RANGE)
+    );
+    // An unknown mode is invalid, too.
+    assert_eq!(
+        s.handle_command(&start_stop_daq_list(3, 0)).as_deref(),
+        Some(ERR_OUT_OF_RANGE)
+    );
+}
+
+#[test]
+fn starting_a_list_whose_dto_would_overflow_max_dto_is_out_of_range() {
+    // List 1's ODT carries 1 + 2 = 3 entry bytes; with PID and a
+    // 4-byte timestamp that is 8 — exactly MAX_DTO. One more byte
+    // must be rejected at start time.
+    let mut s = configured_slave();
+    s.handle_command(&set_daq_ptr(1, 0, 0));
+    s.handle_command(&write_daq(0xFF, 2, 0, 0x1003));
+    s.handle_command(&set_daq_list_mode(MODE_TIMESTAMP, 1, 0, 1, 0));
+    assert_eq!(
+        s.handle_command(&start_stop_daq_list(1, 1)).as_deref(),
+        Some(ERR_OUT_OF_RANGE)
+    );
+    // Without the timestamp the same list fits.
+    s.handle_command(&set_daq_list_mode(0x00, 1, 0, 1, 0));
+    assert_eq!(
+        s.handle_command(&start_stop_daq_list(1, 1)).as_deref(),
+        Some(&[0xFF, 0x02][..])
+    );
+}
+
+#[test]
+fn start_stop_synch_drives_selected_lists() {
+    let mut s = configured_slave();
+    s.handle_command(&set_daq_list_mode(0x00, 0, 0, 1, 0));
+    s.handle_command(&set_daq_list_mode(0x00, 1, 1, 1, 0));
+    // Select both, prepare, then start the selection.
+    assert_eq!(
+        s.handle_command(&start_stop_daq_list(2, 0)).as_deref(),
+        Some(&[0xFF, 0x00][..])
+    );
+    assert_eq!(
+        s.handle_command(&start_stop_daq_list(2, 1)).as_deref(),
+        Some(&[0xFF, 0x02][..])
+    );
+    assert_eq!(s.handle_command(&start_stop_synch(3)).as_deref(), Some(RES));
+    assert_eq!(s.handle_command(&start_stop_synch(1)).as_deref(), Some(RES));
+    // Stop all.
+    assert_eq!(s.handle_command(&start_stop_synch(0)).as_deref(), Some(RES));
+    // An unknown synch mode is out of range.
+    assert_eq!(
+        s.handle_command(&start_stop_synch(4)).as_deref(),
+        Some(ERR_OUT_OF_RANGE)
+    );
+}
+
 #[test]
 fn truncated_daq_pointer_commands_are_syntax_errors() {
     let mut s = allocated_slave();

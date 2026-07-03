@@ -51,9 +51,9 @@ pub(crate) const MAX_ODT_ENTRIES: usize = 7;
 /// One DAQ element: `size` bytes at virtual address `addr`. Freshly
 /// allocated entries have size 0 (skipped) until WRITE_DAQ fills them.
 #[derive(Debug, Clone, Copy, Default)]
-// Read once the sampling slice lands; expect forces this marker out.
-#[expect(dead_code)]
 pub(crate) struct OdtEntry {
+    // Read once the sampling slice lands; expect forces this out.
+    #[expect(dead_code)]
     pub(crate) addr: u32,
     pub(crate) size: u8,
 }
@@ -66,8 +66,6 @@ pub(crate) struct Odt {
 
 /// One dynamically allocated DAQ list and its transfer mode.
 #[derive(Debug, Clone)]
-// Read once the mode/sampling slices land; expect forces this out.
-#[expect(dead_code)]
 pub(crate) struct DaqList {
     pub(crate) odts: Vec<Odt>,
     pub(crate) direction: Direction,
@@ -234,6 +232,126 @@ impl DaqEngine {
             usize::from(count),
         ));
         self.state = AllocState::EntriesAllocated;
+        Ok(())
+    }
+
+    /// SET_DAQ_LIST_MODE (the engine half): records the transfer mode
+    /// of one list. Direction is always [`Direction::Daq`] — the
+    /// handler rejects STIM before it gets here.
+    pub(crate) fn set_list_mode(
+        &mut self,
+        daq: u16,
+        event: u16,
+        timestamped: bool,
+        prescaler: u8,
+        priority: u8,
+    ) -> Result<(), DaqError> {
+        let list = self
+            .lists
+            .get_mut(usize::from(daq))
+            .ok_or(DaqError::OutOfRange)?;
+        list.direction = Direction::Daq;
+        list.event = Some(event);
+        list.timestamped = timestamped;
+        list.prescaler = prescaler;
+        list.priority = priority;
+        Ok(())
+    }
+
+    /// The list with number `daq` (GET_DAQ_LIST_MODE).
+    pub(crate) fn list(&self, daq: u16) -> Result<&DaqList, DaqError> {
+        self.lists.get(usize::from(daq)).ok_or(DaqError::OutOfRange)
+    }
+
+    /// The absolute PID of the first ODT of list `daq`: lists own
+    /// consecutive PID ranges in list order (absolute ODT numbering).
+    /// Total ODTs are capped at [`MAX_TOTAL_ODTS`], so this fits u8.
+    fn first_pid(&self, daq: u16) -> u8 {
+        self.lists[..usize::from(daq)]
+            .iter()
+            .map(|l| l.odts.len())
+            .sum::<usize>() as u8
+    }
+
+    /// START_STOP_DAQ_LIST: mode 0 = stop, 1 = start, 2 = select for
+    /// START_STOP_SYNCH. Answers the list's FIRST_PID.
+    pub(crate) fn start_stop_list(&mut self, mode: u8, daq: u16) -> Result<u8, DaqError> {
+        if usize::from(daq) >= self.lists.len() {
+            return Err(DaqError::OutOfRange);
+        }
+        match mode {
+            0 => self.lists[usize::from(daq)].running = false,
+            1 => self.start(daq)?,
+            2 => self.lists[usize::from(daq)].selected = true,
+            _ => return Err(DaqError::OutOfRange),
+        }
+        Ok(self.first_pid(daq))
+    }
+
+    /// START_STOP_SYNCH: mode 0 = stop all, 1 = start selected, 2 =
+    /// stop selected, 3 = prepare for start selected (nothing to
+    /// precompute here).
+    pub(crate) fn synch(&mut self, mode: u8) -> Result<(), DaqError> {
+        match mode {
+            0 => {
+                for l in &mut self.lists {
+                    l.running = false;
+                    l.selected = false;
+                }
+            }
+            1 => {
+                // Validate every selected list first, so the whole
+                // selection starts or nothing does.
+                let selected: Vec<u16> = (0..self.lists.len() as u16)
+                    .filter(|&d| self.lists[usize::from(d)].selected)
+                    .collect();
+                for &d in &selected {
+                    self.validate_start(d)?;
+                }
+                for d in selected {
+                    self.start(d)?;
+                    self.lists[usize::from(d)].selected = false;
+                }
+            }
+            2 => {
+                for l in &mut self.lists {
+                    if l.selected {
+                        l.running = false;
+                        l.selected = false;
+                    }
+                }
+            }
+            3 => {}
+            _ => return Err(DaqError::OutOfRange),
+        }
+        Ok(())
+    }
+
+    /// Whether starting list `daq` is legal: its mode must have been
+    /// set (else the configuration sequence is incomplete —
+    /// ERR_SEQUENCE) and every DTO it produces must fit MAX_DTO
+    /// (checked here because entry sizes and the timestamp flag only
+    /// meet once configuration is complete).
+    fn validate_start(&self, daq: u16) -> Result<(), DaqError> {
+        let list = &self.lists[usize::from(daq)];
+        if list.event.is_none() {
+            return Err(DaqError::Sequence);
+        }
+        for (k, odt) in list.odts.iter().enumerate() {
+            let payload: usize = odt.entries.iter().map(|e| usize::from(e.size)).sum();
+            let header = 1 + if k == 0 && list.timestamped { 4 } else { 0 };
+            if header + payload > usize::from(crate::slave::MAX_DTO) {
+                return Err(DaqError::OutOfRange);
+            }
+        }
+        Ok(())
+    }
+
+    fn start(&mut self, daq: u16) -> Result<(), DaqError> {
+        self.validate_start(daq)?;
+        let list = &mut self.lists[usize::from(daq)];
+        list.running = true;
+        list.triggers_seen = 0;
         Ok(())
     }
 

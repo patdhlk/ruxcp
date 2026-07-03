@@ -32,6 +32,10 @@ pub mod cmd {
     pub const COPY_CAL_PAGE: u8 = 0xE4;
     pub const SET_DAQ_PTR: u8 = 0xE2;
     pub const WRITE_DAQ: u8 = 0xE1;
+    pub const SET_DAQ_LIST_MODE: u8 = 0xE0;
+    pub const GET_DAQ_LIST_MODE: u8 = 0xDF;
+    pub const START_STOP_DAQ_LIST: u8 = 0xDE;
+    pub const START_STOP_SYNCH: u8 = 0xDD;
     pub const GET_DAQ_CLOCK: u8 = 0xDC;
     pub const FREE_DAQ: u8 = 0xD6;
     pub const ALLOC_DAQ: u8 = 0xD5;

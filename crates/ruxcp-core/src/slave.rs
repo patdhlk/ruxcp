@@ -129,6 +129,10 @@ impl<M: Memory> Slave<M> {
             cmd::ALLOC_ODT_ENTRY => self.alloc_odt_entry(params),
             cmd::SET_DAQ_PTR => self.set_daq_ptr(params),
             cmd::WRITE_DAQ => self.write_daq(params),
+            cmd::SET_DAQ_LIST_MODE => self.set_daq_list_mode(params),
+            cmd::GET_DAQ_LIST_MODE => self.get_daq_list_mode(params),
+            cmd::START_STOP_DAQ_LIST => self.start_stop_daq_list(params),
+            cmd::START_STOP_SYNCH => self.start_stop_synch(params),
             _ => error(err::CMD_UNKNOWN),
         })
     }
@@ -433,6 +437,93 @@ impl<M: Memory> Slave<M> {
             return error(err::OUT_OF_RANGE);
         }
         daq_result(self.daq.write_entry(addr, *size))
+    }
+
+    /// SET_DAQ_LIST_MODE parameters: mode byte, DAQ list number (u16
+    /// LE), event channel number (u16 LE), prescaler (≥ 1), priority.
+    /// Mode bit 0x10 = TIMESTAMP. Direction bit 0x02 (STIM) and
+    /// PID_OFF bit 0x20 are rejected as out of range: neither
+    /// resource is advertised.
+    fn set_daq_list_mode(&mut self, params: &[u8]) -> Vec<u8> {
+        /// DIRECTION (1 = STIM).
+        const MODE_STIM: u8 = 0x02;
+        /// Timestamped transfer.
+        const MODE_TIMESTAMP: u8 = 0x10;
+        /// Identification field off — impossible with absolute PIDs.
+        const MODE_PID_OFF: u8 = 0x20;
+        let Some([mode, d0, d1, e0, e1, prescaler, priority]) = params.first_chunk() else {
+            return error(err::CMD_SYNTAX);
+        };
+        if mode & (MODE_STIM | MODE_PID_OFF) != 0 || *prescaler == 0 {
+            return error(err::OUT_OF_RANGE);
+        }
+        let event = u16::from_le_bytes([*e0, *e1]);
+        if !self.events.iter().any(|e| e.id == event) {
+            return error(err::OUT_OF_RANGE);
+        }
+        daq_result(self.daq.set_list_mode(
+            u16::from_le_bytes([*d0, *d1]),
+            event,
+            mode & MODE_TIMESTAMP != 0,
+            *prescaler,
+            *priority,
+        ))
+    }
+
+    /// GET_DAQ_LIST_MODE parameters: reserved, DAQ list number (u16
+    /// LE). Responds with the mode byte, two reserved bytes, the
+    /// assigned event channel (u16 LE), prescaler, and priority.
+    fn get_daq_list_mode(&self, params: &[u8]) -> Vec<u8> {
+        let Some([_, d0, d1]) = params.first_chunk() else {
+            return error(err::CMD_SYNTAX);
+        };
+        match self.daq.list(u16::from_le_bytes([*d0, *d1])) {
+            Ok(list) => {
+                let mode = if list.timestamped { 0x10 } else { 0x00 }
+                    | if list.direction == crate::Direction::Stim {
+                        0x02
+                    } else {
+                        0x00
+                    };
+                let [e0, e1] = list.event.unwrap_or(0).to_le_bytes();
+                vec![
+                    PID_RES,
+                    mode,
+                    0x00,
+                    0x00,
+                    e0,
+                    e1,
+                    list.prescaler,
+                    list.priority,
+                ]
+            }
+            Err(e) => daq_result(Err(e)),
+        }
+    }
+
+    /// START_STOP_DAQ_LIST parameters: mode (0 = stop, 1 = start, 2 =
+    /// select), DAQ list number (u16 LE). Responds with the list's
+    /// FIRST_PID (absolute ODT numbering).
+    fn start_stop_daq_list(&mut self, params: &[u8]) -> Vec<u8> {
+        let Some([mode, d0, d1]) = params.first_chunk() else {
+            return error(err::CMD_SYNTAX);
+        };
+        match self
+            .daq
+            .start_stop_list(*mode, u16::from_le_bytes([*d0, *d1]))
+        {
+            Ok(first_pid) => vec![PID_RES, first_pid],
+            Err(e) => daq_result(Err(e)),
+        }
+    }
+
+    /// START_STOP_SYNCH parameters: mode (0 = stop all, 1 = start
+    /// selected, 2 = stop selected, 3 = prepare for start selected).
+    fn start_stop_synch(&mut self, params: &[u8]) -> Vec<u8> {
+        let Some(&mode) = params.first() else {
+            return error(err::CMD_SYNTAX);
+        };
+        daq_result(self.daq.synch(mode))
     }
 
     /// Builds `RES + n data bytes` read at `addr`, or the ERR packet
