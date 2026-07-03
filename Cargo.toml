@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/ruxcp-core",
+    "crates/ruxcp-a2l",
     "crates/ruxcp-transport",
     "crates/ruxcp",
 ]

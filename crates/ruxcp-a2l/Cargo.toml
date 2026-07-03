@@ -1,0 +1,11 @@
+# Zero-dependency A2L emitter/parser (ADR_0006): the [dependencies]
+# section below must stay EMPTY — parser and emitter are hand-rolled
+# so the standards-critical surface is auditable without trusting
+# third-party crates. Workspace-internal crates are forbidden here
+# too: ruxcp-a2l speaks only its own plain description structs.
+[package]
+name = "ruxcp-a2l"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]

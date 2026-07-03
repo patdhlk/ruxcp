@@ -59,6 +59,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "ruxcp-a2l"
+version = "0.1.0"
+
+[[package]]
 name = "ruxcp-core"
 version = "0.1.0"
 
