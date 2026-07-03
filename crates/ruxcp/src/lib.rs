@@ -2,7 +2,8 @@
 //! measurement and calibration of virtual ECUs.
 //!
 //! This facade re-exports the turnkey path — build a slave over a
-//! stub memory region and serve it on a UDP socket in a few lines:
+//! stub memory region and serve it on a UDP socket in a few lines
+//! (swap in [`TcpServer`] for XCP over TCP):
 //!
 //! ```no_run
 //! use ruxcp::{Slave, StubMemory, UdpServer};
@@ -15,4 +16,4 @@
 //! ```
 
 pub use ruxcp_core::{Memory, OutOfRange, PID_ERR, PID_RES, Slave, StubMemory, cmd, err};
-pub use ruxcp_transport::{UdpServer, frame};
+pub use ruxcp_transport::{TcpServer, Transport, UdpServer, frame};

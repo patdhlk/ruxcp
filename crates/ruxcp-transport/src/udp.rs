@@ -6,6 +6,7 @@ use std::net::SocketAddr;
 use ruxcp_core::{Memory, Slave};
 use tokio::net::{ToSocketAddrs, UdpSocket};
 
+use crate::driver::Driver;
 use crate::frame;
 
 /// Upper bound for one incoming datagram; generous next to MAX_CTO.
@@ -34,9 +35,9 @@ impl UdpServer {
     }
 
     /// Serves the slave until a socket error occurs.
-    pub async fn serve<M: Memory>(self, mut slave: Slave<M>) -> io::Result<()> {
+    pub async fn serve<M: Memory>(self, slave: Slave<M>) -> io::Result<()> {
+        let mut driver = Driver::new(slave);
         let mut locked_peer: Option<SocketAddr> = None;
-        let mut ctr: u16 = 0;
         let mut buf = [0u8; RECV_BUF_LEN];
         loop {
             let (n, peer) = self.socket.recv_from(&mut buf).await?;
@@ -46,15 +47,11 @@ impl UdpServer {
             let Some((_ctr, packet)) = frame::decode(&buf[..n]) else {
                 continue;
             };
-            // The sans-io core decides whether to respond at all:
-            // while disconnected (= unlocked) it only answers CONNECT.
-            let Some(response) = slave.handle_command(packet) else {
+            let Some(message) = driver.handle_packet(packet) else {
                 continue;
             };
-            let message = frame::encode(ctr, &response);
-            ctr = ctr.wrapping_add(1);
             self.socket.send_to(&message, peer).await?;
-            locked_peer = slave.is_connected().then_some(peer);
+            locked_peer = driver.is_connected().then_some(peer);
         }
     }
 }
