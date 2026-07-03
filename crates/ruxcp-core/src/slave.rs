@@ -113,6 +113,14 @@ impl<M: Memory> Slave<M> {
         &self.memory
     }
 
+    /// Mutable access to the memory — the vECU-side mutation seam:
+    /// the sim loop writes its outputs here between event triggers.
+    /// ISSUE_0006 (queued calibration writes) and ISSUE_0007 (typed
+    /// registration) will layer richer APIs over this.
+    pub fn memory_mut(&mut self) -> &mut M {
+        &mut self.memory
+    }
+
     /// Handles one incoming CMD packet and returns the response
     /// packet, or `None` where the protocol says not to respond
     /// (before CONNECT, a slave only answers CONNECT).
