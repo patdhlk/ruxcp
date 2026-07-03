@@ -91,7 +91,7 @@ Issues
 
 .. issue:: Queued calibration writes applied at vECU sync points
    :id: ISSUE_0006
-   :status: in-progress
+   :status: done
    :kind: feature
    :implements: REQ_0006
 
@@ -106,7 +106,7 @@ Issues
 
 .. issue:: Typed registration API and zero-dep A2L generation
    :id: ISSUE_0007
-   :status: ready-for-agent
+   :status: in-progress
    :kind: feature
    :implements: REQ_0009
 
