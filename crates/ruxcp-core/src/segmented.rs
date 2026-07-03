@@ -94,9 +94,11 @@ impl core::fmt::Display for LayoutError {
 
 impl core::error::Error for LayoutError {}
 
-/// One calibration page: a ruxcp-owned buffer of the segment's length.
+/// One calibration page: a ruxcp-owned buffer of the segment's length
+/// with its access permission.
 #[derive(Debug)]
 struct Page {
+    access: PageAccess,
     data: Vec<u8>,
 }
 
@@ -165,6 +167,9 @@ impl Memory for SegmentedMemory {
     fn write(&mut self, addr: u32, data: &[u8]) -> Result<(), WriteError> {
         let (i, offset) = self.resolve(addr, data.len())?;
         let page = self.segments[i].active_page_mut();
+        if page.access == PageAccess::ReadOnly {
+            return Err(WriteError::WriteProtected);
+        }
         page.data[offset..offset + data.len()].copy_from_slice(data);
         Ok(())
     }
@@ -241,7 +246,10 @@ impl SegmentedMemoryBuilder {
                     Some(contents) => contents.clone(),
                     None => vec![0u8; spec.length as usize],
                 };
-                pages.push(Page { data });
+                pages.push(Page {
+                    access: page.access,
+                    data,
+                });
             }
             segments.push(Segment {
                 base: spec.base,

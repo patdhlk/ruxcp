@@ -218,6 +218,33 @@ fn writes_outside_or_crossing_segments_are_out_of_range() {
 }
 
 #[test]
+fn writes_to_a_read_only_page_are_write_protected_and_touch_nothing() {
+    let mut mem = two_segments();
+    // Segment 1's active page is ROM.
+    assert_eq!(
+        mem.write(0x0002_0000, &[0x00, 0x00]),
+        Err(WriteError::WriteProtected)
+    );
+    let mut buf = [0u8; 4];
+    mem.read(0x0002_0000, &mut buf).unwrap();
+    assert_eq!(buf, [0xCA, 0xFE, 0xBA, 0xBE]);
+}
+
+#[test]
+fn slave_download_to_a_rom_page_is_err_write_protected() {
+    let mut s = Slave::new(two_segments());
+    s.handle_command(&[0xFF, 0x00]);
+    // SET_MTA into the ROM segment, then DOWNLOAD.
+    s.handle_command(&[0xF6, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00]);
+    let resp = s.handle_command(&[0xF0, 0x02, 0x00, 0x00]);
+    assert_eq!(resp.as_deref(), Some(&[0xFE, 0x30][..]));
+    // The page is untouched and the MTA did not advance: an UPLOAD
+    // still reads the reference contents from the segment base.
+    let resp = s.handle_command(&[0xF5, 0x04]);
+    assert_eq!(resp.as_deref(), Some(&[0xFF, 0xCA, 0xFE, 0xBA, 0xBE][..]));
+}
+
+#[test]
 fn slave_download_to_a_ram_page_reads_back_changed() {
     let mut s = Slave::new(two_segments());
     s.handle_command(&[0xFF, 0x00]);
