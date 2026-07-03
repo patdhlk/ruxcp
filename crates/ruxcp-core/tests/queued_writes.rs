@@ -91,6 +91,34 @@ fn trigger_event_applies_pending_writes_before_sampling() {
     assert_eq!(ecu4(&s, 0x1000), [0x10, 0x11, 0xCC, 0xDD]);
 }
 
+#[test]
+fn daq_samples_at_the_trigger_see_the_freshly_applied_writes() {
+    // A measuring vECU gets sync-point semantics for free: the queue
+    // drains at the top of trigger_event, so the DTOs of that very
+    // event already carry the calibrated values.
+    let mut s = ram_slave();
+    // One DAQ list on event 0: ODT0 = 2 bytes @0x1000, untimestamped.
+    for cmd in [
+        &[0xD6u8][..],                                         // FREE_DAQ
+        &[0xD5, 0x00, 0x01, 0x00][..],                         // ALLOC_DAQ 1
+        &[0xD4, 0x00, 0x00, 0x00, 0x01][..],                   // ALLOC_ODT
+        &[0xD3, 0x00, 0x00, 0x00, 0x00, 0x01][..],             // ALLOC_ODT_ENTRY
+        &[0xE2, 0x00, 0x00, 0x00, 0x00, 0x00][..],             // SET_DAQ_PTR
+        &[0xE1, 0xFF, 0x02, 0x00, 0x00, 0x10, 0x00, 0x00][..], // WRITE_DAQ
+        &[0xE0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00][..], // SET_DAQ_LIST_MODE
+        &[0xDE, 0x01, 0x00, 0x00][..],                         // START (list 0)
+    ] {
+        assert_eq!(s.handle_command(cmd).unwrap()[0], 0xFF);
+    }
+    // A DOWNLOAD lands mid-step...
+    s.handle_command(&set_mta(0x1000));
+    s.handle_command(&[0xF0, 0x02, 0xEE, 0xFF]);
+    // ...and the next trigger samples the applied values.
+    s.trigger_event(0, 1).unwrap();
+    assert_eq!(s.pop_dto(), Some(vec![0x00, 0xEE, 0xFF]));
+    assert_eq!(s.pop_dto(), None);
+}
+
 // --- Read-your-writes on the XCP side --------------------------------
 
 #[test]
