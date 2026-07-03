@@ -441,6 +441,88 @@ fn get_cal_page_requires_exactly_one_access_bit() {
 }
 
 #[test]
+fn copy_cal_page_makes_reference_and_working_page_byte_identical() {
+    // COPY_CAL_PAGE (0xE4): src segment, src page, dst segment, dst
+    // page — the reference→working initialization inside segment 2.
+    let mut s = Slave::new(working_and_reference());
+    s.handle_command(&[0xFF, 0x00]);
+    let resp = s.handle_command(&[0xE4, 0x02, 0x01, 0x02, 0x00]);
+    assert_eq!(resp.as_deref(), Some(&[0xFF][..]));
+    // The working page (both selectors still on page 0) now carries
+    // the reference contents — on the XCP path and the ECU path.
+    s.handle_command(&[0xF6, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00]);
+    let resp = s.handle_command(&[0xF5, 0x04]);
+    assert_eq!(resp.as_deref(), Some(&[0xFF, 0x90, 0x91, 0x92, 0x93][..]));
+    let mut ecu = [0u8; 4];
+    s.memory().ecu_read(0x1000, &mut ecu).unwrap();
+    assert_eq!(ecu, [0x90, 0x91, 0x92, 0x93]);
+}
+
+#[test]
+fn copy_cal_page_onto_a_read_only_page_is_err_write_protected() {
+    let mut s = Slave::new(working_and_reference());
+    s.handle_command(&[0xFF, 0x00]);
+    // Working (page 0) onto the ROM reference page (page 1).
+    let resp = s.handle_command(&[0xE4, 0x02, 0x00, 0x02, 0x01]);
+    assert_eq!(resp.as_deref(), Some(&[0xFE, 0x23][..]));
+    // The reference page is untouched: switch XCP over and read it.
+    s.handle_command(&[0xEB, 0x02, 0x02, 0x01]);
+    s.handle_command(&[0xF6, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00]);
+    let resp = s.handle_command(&[0xF5, 0x04]);
+    assert_eq!(resp.as_deref(), Some(&[0xFF, 0x90, 0x91, 0x92, 0x93][..]));
+}
+
+#[test]
+fn copy_cal_page_between_equal_length_segments_copies_the_bytes() {
+    let mem = SegmentedMemory::builder()
+        .segment(
+            0,
+            0x1000,
+            4,
+            vec![PageSpec::initialized(
+                PageAccess::ReadOnly,
+                vec![0xAA, 0xBB, 0xCC, 0xDD],
+            )],
+        )
+        .segment(1, 0x2000, 4, vec![PageSpec::blank(PageAccess::ReadWrite)])
+        .build()
+        .unwrap();
+    let mut s = Slave::new(mem);
+    s.handle_command(&[0xFF, 0x00]);
+    let resp = s.handle_command(&[0xE4, 0x00, 0x00, 0x01, 0x00]);
+    assert_eq!(resp.as_deref(), Some(&[0xFF][..]));
+    let resp = s.handle_command(&[0xF4, 0x04, 0x00, 0x00, 0x00, 0x20, 0x00, 0x00]);
+    assert_eq!(resp.as_deref(), Some(&[0xFF, 0xAA, 0xBB, 0xCC, 0xDD][..]));
+}
+
+#[test]
+fn copy_cal_page_rejects_bad_segments_pages_and_length_mismatch() {
+    // two_segments: segment 0 is 8 bytes RAM, segment 1 is 4 bytes ROM.
+    let mut s = Slave::new(two_segments());
+    s.handle_command(&[0xFF, 0x00]);
+    // Unknown source or destination segment: ERR_SEGMENT_NOT_VALID.
+    let resp = s.handle_command(&[0xE4, 0x07, 0x00, 0x00, 0x00]);
+    assert_eq!(resp.as_deref(), Some(&[0xFE, 0x28][..]));
+    let resp = s.handle_command(&[0xE4, 0x00, 0x00, 0x07, 0x00]);
+    assert_eq!(resp.as_deref(), Some(&[0xFE, 0x28][..]));
+    // Nonexistent source or destination page: ERR_PAGE_NOT_VALID.
+    let resp = s.handle_command(&[0xE4, 0x00, 0x01, 0x00, 0x00]);
+    assert_eq!(resp.as_deref(), Some(&[0xFE, 0x26][..]));
+    let resp = s.handle_command(&[0xE4, 0x00, 0x00, 0x00, 0x01]);
+    assert_eq!(resp.as_deref(), Some(&[0xFE, 0x26][..]));
+    // Cross-segment copy between segments of different lengths is
+    // not a valid page pair: ERR_SEGMENT_NOT_VALID.
+    let resp = s.handle_command(&[0xE4, 0x01, 0x00, 0x00, 0x00]);
+    assert_eq!(resp.as_deref(), Some(&[0xFE, 0x28][..]));
+    // Truncated packet: ERR_CMD_SYNTAX.
+    let resp = s.handle_command(&[0xE4, 0x00, 0x00, 0x00]);
+    assert_eq!(resp.as_deref(), Some(&[0xFE, 0x21][..]));
+    // Segment 0's contents survived all of it.
+    let resp = s.handle_command(&[0xF4, 0x04, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00]);
+    assert_eq!(resp.as_deref(), Some(&[0xFF, 0xDE, 0xAD, 0xBE, 0xEF][..]));
+}
+
+#[test]
 fn slave_download_to_a_rom_page_is_err_write_protected() {
     let mut s = Slave::new(two_segments());
     s.handle_command(&[0xFF, 0x00]);

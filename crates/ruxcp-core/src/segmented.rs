@@ -251,6 +251,38 @@ impl Memory for SegmentedMemory {
         // index always fits back into one.
         Ok(self.segment(segment)?.selector(accessor) as u8)
     }
+
+    fn copy_page(
+        &mut self,
+        src_segment: u8,
+        src_page: u8,
+        dst_segment: u8,
+        dst_page: u8,
+    ) -> Result<(), PageError> {
+        let src_seg = self.segment(src_segment)?;
+        let src_len = src_seg.length;
+        let data = src_seg
+            .pages
+            .get(usize::from(src_page))
+            .ok_or(PageError::PageNotValid)?
+            .data
+            .clone();
+        let dst_seg = self.segment_mut(dst_segment)?;
+        // All pages of one segment are length-equal by construction;
+        // across segments only equal-length pairs form a valid copy.
+        if dst_seg.length != src_len {
+            return Err(PageError::SegmentNotValid);
+        }
+        let dst = dst_seg
+            .pages
+            .get_mut(usize::from(dst_page))
+            .ok_or(PageError::PageNotValid)?;
+        if dst.access == PageAccess::ReadOnly {
+            return Err(PageError::WriteProtected);
+        }
+        dst.data.copy_from_slice(&data);
+        Ok(())
+    }
 }
 
 struct SegmentSpec {

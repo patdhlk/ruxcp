@@ -117,6 +117,20 @@ pub trait Memory {
         let _ = (accessor, segment);
         Err(PageError::SegmentNotValid)
     }
+
+    /// Copies the contents of one page onto another (COPY_CAL_PAGE),
+    /// e.g. reference page onto working page. On any error the
+    /// destination is left unchanged.
+    fn copy_page(
+        &mut self,
+        src_segment: u8,
+        src_page: u8,
+        dst_segment: u8,
+        dst_page: u8,
+    ) -> Result<(), PageError> {
+        let _ = (src_segment, src_page, dst_segment, dst_page);
+        Err(PageError::SegmentNotValid)
+    }
 }
 
 /// A single byte buffer registered at a base address in the virtual

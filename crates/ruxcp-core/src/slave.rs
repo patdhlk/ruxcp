@@ -72,6 +72,7 @@ impl<M: Memory> Slave<M> {
             cmd::MODIFY_BITS => self.modify_bits(params),
             cmd::SET_CAL_PAGE => self.set_cal_page(params),
             cmd::GET_CAL_PAGE => self.get_cal_page(params),
+            cmd::COPY_CAL_PAGE => self.copy_cal_page(params),
             _ => error(err::CMD_UNKNOWN),
         })
     }
@@ -247,6 +248,22 @@ impl<M: Memory> Slave<M> {
         };
         match self.memory.get_page(accessor, *segment) {
             Ok(page) => vec![PID_RES, 0x00, 0x00, page],
+            Err(e) => page_error(e),
+        }
+    }
+
+    /// COPY_CAL_PAGE parameters: source logical segment number,
+    /// source logical page number, destination segment number,
+    /// destination page number.
+    fn copy_cal_page(&mut self, params: &[u8]) -> Vec<u8> {
+        let Some([src_seg, src_page, dst_seg, dst_page]) = params.first_chunk() else {
+            return error(err::CMD_SYNTAX);
+        };
+        match self
+            .memory
+            .copy_page(*src_seg, *src_page, *dst_seg, *dst_page)
+        {
+            Ok(()) => vec![PID_RES],
             Err(e) => page_error(e),
         }
     }

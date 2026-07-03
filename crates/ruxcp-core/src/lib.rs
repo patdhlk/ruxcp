@@ -25,6 +25,7 @@ pub mod cmd {
     pub const MODIFY_BITS: u8 = 0xEC;
     pub const SET_CAL_PAGE: u8 = 0xEB;
     pub const GET_CAL_PAGE: u8 = 0xEA;
+    pub const COPY_CAL_PAGE: u8 = 0xE4;
 }
 
 /// Packet identifier of a positive response (RES).
