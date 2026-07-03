@@ -56,7 +56,7 @@ Issues
 
 .. issue:: Calibration page switching with independent ECU/XCP selectors
    :id: ISSUE_0004
-   :status: ready-for-agent
+   :status: in-progress
    :kind: feature
    :implements: REQ_0004
 
