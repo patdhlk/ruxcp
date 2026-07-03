@@ -5,8 +5,8 @@
 //! page selectors.
 
 use ruxcp_core::{
-    Accessor, LayoutError, Memory, OutOfRange, PageAccess, PageSpec, SegmentedMemory, Slave,
-    WriteError,
+    Accessor, EventChannel, LayoutError, Memory, OutOfRange, PageAccess, PageSpec, SegmentedMemory,
+    Slave, WriteError,
 };
 
 /// Two segments with a gap between them:
@@ -375,8 +375,10 @@ fn xcp_on_reference_page_while_the_ecu_keeps_reading_working_values() {
     // The ISSUE_0004 verify scenario: ECU stays on the working page,
     // the master switches only XCP access to the reference page —
     // UPLOAD returns reference contents while the vECU-facing read
-    // path still sees working values.
-    let mut s = Slave::new(working_and_reference());
+    // path still sees working values. The slave declares a step event
+    // so the vECU can pass a sync point (REQ_0006: XCP writes only
+    // become ECU-visible at vECU-controlled sync points).
+    let mut s = Slave::with_events(working_and_reference(), vec![EventChannel::new(0, "step")]);
     s.handle_command(&[0xFF, 0x00]);
 
     // The working page has been calibrated away from the reference.
@@ -393,8 +395,11 @@ fn xcp_on_reference_page_while_the_ecu_keeps_reading_working_values() {
     let resp = s.handle_command(&[0xF5, 0x04]);
     assert_eq!(resp.as_deref(), Some(&[0xFF, 0x90, 0x91, 0x92, 0x93][..]));
 
-    // ...while the vECU binding still reads the calibrated working
-    // values through the ECU selector.
+    // ...while the vECU binding — after passing its sync point (the
+    // step-boundary trigger, where queued XCP writes land per
+    // REQ_0006) — reads the calibrated working values through the
+    // ECU selector.
+    s.trigger_event(0, 0).unwrap();
     let mut ecu = [0u8; 4];
     s.memory().ecu_read(0x1000, &mut ecu).unwrap();
     assert_eq!(ecu, [0x01, 0x02, 0x03, 0x04]);
