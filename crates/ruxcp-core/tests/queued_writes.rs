@@ -270,6 +270,57 @@ fn copy_cal_page_stays_immediate_and_pending_writes_apply_after_it() {
     assert_eq!(ecu4(&s, 0x1000), [0x50, 0xEE, 0x52, 0x53]);
 }
 
+// --- Capacity bound and session-end policy ----------------------------
+
+#[test]
+fn a_full_pending_queue_answers_writes_with_err_memory_overflow() {
+    const ERR_MEMORY_OVERFLOW: &[u8] = &[0xFE, 0x30];
+    let mut s = ram_slave();
+    // Fill the queue to its bound with 1-byte DOWNLOADs to the same
+    // address (SET_MTA resets the auto-increment each time).
+    for _ in 0..ruxcp_core::PENDING_WRITE_CAPACITY {
+        s.handle_command(&set_mta(0x1000));
+        assert_eq!(s.handle_command(&[0xF0, 0x01, 0xAA]).as_deref(), Some(RES));
+    }
+    // The next queued write does not fit: ERR_MEMORY_OVERFLOW at
+    // command time, for DOWNLOAD and MODIFY_BITS alike.
+    s.handle_command(&set_mta(0x1000));
+    assert_eq!(
+        s.handle_command(&[0xF0, 0x01, 0xBB]).as_deref(),
+        Some(ERR_MEMORY_OVERFLOW)
+    );
+    assert_eq!(
+        s.handle_command(&[0xEC, 0x00, 0xFF, 0xFF, 0x00, 0x00])
+            .as_deref(),
+        Some(ERR_MEMORY_OVERFLOW)
+    );
+    // Address errors still outrank the full queue.
+    s.handle_command(&set_mta(0x2000));
+    assert_eq!(
+        s.handle_command(&[0xF0, 0x01, 0xBB]).as_deref(),
+        Some(ERR_OUT_OF_RANGE)
+    );
+    // A sync point drains the queue and writes are accepted again.
+    assert_eq!(s.apply_pending_writes(), ruxcp_core::PENDING_WRITE_CAPACITY);
+    s.handle_command(&set_mta(0x1000));
+    assert_eq!(s.handle_command(&[0xF0, 0x01, 0xBB]).as_deref(), Some(RES));
+}
+
+#[test]
+fn disconnect_applies_pending_writes() {
+    // The master's writes were acknowledged, so they land when the
+    // session ends — DISCONNECT is a sync point. The transport feeds
+    // a synthesized DISCONNECT on socket close too, so abandoned
+    // sessions get the same policy.
+    let mut s = ram_slave();
+    s.handle_command(&set_mta(0x1000));
+    s.handle_command(&[0xF0, 0x02, 0xAB, 0xCD]);
+    assert_eq!(ecu4(&s, 0x1000), [0x10, 0x11, 0x12, 0x13]);
+    assert_eq!(s.handle_command(&[0xFE]).as_deref(), Some(RES));
+    assert_eq!(ecu4(&s, 0x1000), [0xAB, 0xCD, 0x12, 0x13]);
+    assert_eq!(s.apply_pending_writes(), 0);
+}
+
 // --- Failing writes still ERR at command time ------------------------
 
 #[test]

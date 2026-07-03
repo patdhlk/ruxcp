@@ -25,6 +25,14 @@ const RESOURCE_CAL_PAG_DAQ: u8 = 0x01 | 0x04;
 /// GET_STATUS session status bit: at least one DAQ list is running.
 const SESSION_DAQ_RUNNING: u8 = 0x40;
 
+/// Upper bound of the pending calibration-write queue in entries
+/// (each at most MAX_CTO-2 = 6 bytes for DOWNLOAD, 4 for
+/// MODIFY_BITS). When the queue is full, DOWNLOAD and MODIFY_BITS
+/// answer ERR_MEMORY_OVERFLOW at command time until a sync point
+/// drains it. Generous: a master would need thousands of writes
+/// between two sim steps to hit it.
+pub const PENDING_WRITE_CAPACITY: usize = 4096;
+
 /// Maximum CTO (command transfer object) packet length in bytes.
 pub const MAX_CTO: u8 = 8;
 /// Maximum DTO (data transfer object) packet length in bytes.
@@ -242,8 +250,13 @@ impl<M: Memory> Slave<M> {
     /// DISCONNECT ends the session and stops measurement: every DAQ
     /// list stops and queued DTOs are discarded (no master remains to
     /// receive them); the allocated configuration survives for a
-    /// reconnecting master.
+    /// reconnecting master. Pending calibration writes were
+    /// acknowledged to the master, so session end is a sync point:
+    /// they apply rather than vanish (the transport synthesizes a
+    /// DISCONNECT on socket close, giving abandoned sessions the
+    /// same policy).
     fn disconnect(&mut self) -> Vec<u8> {
+        self.apply_pending_writes();
         self.connected = false;
         self.daq.stop_all();
         vec![PID_RES]
@@ -691,6 +704,9 @@ impl<M: Memory> Slave<M> {
             Err(WriteError::WriteProtected) => return Err(error(err::WRITE_PROTECTED)),
         };
         if !data.is_empty() {
+            if self.pending.len() >= PENDING_WRITE_CAPACITY {
+                return Err(error(err::MEMORY_OVERFLOW));
+            }
             self.pending.push(PendingWrite {
                 addr,
                 data: data.to_vec(),

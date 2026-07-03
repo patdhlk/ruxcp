@@ -14,7 +14,7 @@ pub use memory::{
     Accessor, Memory, OutOfRange, PageError, SegmentInfo, StubMemory, WriteError, WriteTarget,
 };
 pub use segmented::{LayoutError, PageAccess, PageSpec, SegmentedMemory, SegmentedMemoryBuilder};
-pub use slave::Slave;
+pub use slave::{PENDING_WRITE_CAPACITY, Slave};
 
 /// XCP command PIDs handled by this slave.
 pub mod cmd {
