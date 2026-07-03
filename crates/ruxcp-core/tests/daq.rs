@@ -726,6 +726,90 @@ fn free_daq_discards_queued_dtos() {
     assert!(drain(&mut s).is_empty());
 }
 
+// --- Slice 6: DAQ info commands, resource and status bits ------------
+
+#[test]
+fn connect_advertises_the_daq_resource() {
+    let mut s = slave_with_events();
+    let resp = s.handle_command(&[0xFF, 0x00]).unwrap();
+    // RESOURCE: CAL/PAG (0x01) and DAQ (0x04).
+    assert_eq!(resp[1], 0x05);
+}
+
+#[test]
+fn get_status_reports_daq_running_while_any_list_runs() {
+    let mut s = measuring_slave();
+    let resp = s.handle_command(&[0xFD]).unwrap();
+    assert_eq!(resp[1], 0x00);
+    s.handle_command(&start_stop_daq_list(1, 0));
+    let resp = s.handle_command(&[0xFD]).unwrap();
+    assert_eq!(resp[1], 0x40);
+    s.handle_command(&start_stop_synch(0));
+    let resp = s.handle_command(&[0xFD]).unwrap();
+    assert_eq!(resp[1], 0x00);
+}
+
+#[test]
+fn disconnect_stops_measurement_and_discards_queued_dtos() {
+    let mut s = measuring_slave();
+    s.handle_command(&start_stop_daq_list(1, 0));
+    s.trigger_event(0, 1).unwrap();
+    s.handle_command(&[0xFE]);
+    assert!(drain(&mut s).is_empty());
+    // After reconnecting, the lists are stopped.
+    s.handle_command(&[0xFF, 0x00]);
+    let resp = s.handle_command(&[0xFD]).unwrap();
+    assert_eq!(resp[1], 0x00);
+    s.trigger_event(0, 2).unwrap();
+    assert!(drain(&mut s).is_empty());
+}
+
+#[test]
+fn get_daq_processor_info_advertises_dynamic_timestamped_daq() {
+    let mut s = slave_with_events();
+    let resp = s.handle_command(&[0xDA]);
+    // DAQ_PROPERTIES 0x13: dynamic configuration, prescaler
+    // supported, timestamps supported. MAX_DAQ 0 (dynamic only),
+    // MAX_EVENT_CHANNEL 2, MIN_DAQ 0, DAQ_KEY_BYTE 0x00 (absolute
+    // ODT numbering, no optimisations).
+    assert_eq!(
+        resp.as_deref(),
+        Some(&[0xFF, 0x13, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00][..])
+    );
+}
+
+#[test]
+fn get_daq_resolution_info_advertises_1us_u32_timestamps() {
+    let mut s = slave_with_events();
+    let resp = s.handle_command(&[0xD9]);
+    // Granularity 1 byte, MAX_ODT_ENTRY_SIZE 7 for DAQ; STIM not
+    // served (granularity 1, size 0). TIMESTAMP_MODE 0x34: 4-byte
+    // timestamp, unit 1 microsecond; TIMESTAMP_TICKS 1 — matching
+    // the u32 microsecond sim time of trigger_event/GET_DAQ_CLOCK.
+    assert_eq!(
+        resp.as_deref(),
+        Some(&[0xFF, 0x01, 0x07, 0x01, 0x00, 0x34, 0x01, 0x00][..])
+    );
+}
+
+#[test]
+fn get_daq_event_info_describes_declared_events_only() {
+    let mut s = slave_with_events();
+    let resp = s.handle_command(&[0xD7, 0x00, 0x01, 0x00]);
+    // DAQ_EVENT_PROPERTIES 0x84: DAQ direction only, consistency =
+    // event channel (the whole event samples as one snapshot).
+    // MAX_DAQ_LIST 0xFF (no per-event limit), name not served via
+    // MTA (length 0), not cyclic (time cycle/unit 0), priority 0.
+    assert_eq!(
+        resp.as_deref(),
+        Some(&[0xFF, 0x84, 0xFF, 0x00, 0x00, 0x00, 0x00][..])
+    );
+    assert_eq!(
+        s.handle_command(&[0xD7, 0x00, 0x09, 0x00]).as_deref(),
+        Some(ERR_OUT_OF_RANGE)
+    );
+}
+
 #[test]
 fn truncated_daq_pointer_commands_are_syntax_errors() {
     let mut s = allocated_slave();

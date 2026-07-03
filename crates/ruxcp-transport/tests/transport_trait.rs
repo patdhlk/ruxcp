@@ -9,7 +9,7 @@ use std::time::Duration;
 use ruxcp_core::{Slave, StubMemory};
 use ruxcp_transport::{TcpServer, Transport, UdpServer, frame};
 
-const CONNECT_RES: [u8; 8] = [0xFF, 0x01, 0x00, 0x08, 0x08, 0x00, 0x01, 0x01];
+const CONNECT_RES: [u8; 8] = [0xFF, 0x05, 0x00, 0x08, 0x08, 0x00, 0x01, 0x01];
 
 /// Generic over the transport: this is the code shape the trait
 /// exists for — it cannot tell UDP from TCP.

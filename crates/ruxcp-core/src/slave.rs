@@ -9,8 +9,11 @@ const MODE_XCP: u8 = 0x02;
 const MODE_ALL: u8 = 0x80;
 
 /// CONNECT RESOURCE byte: bit 0 = CAL/PAG, bit 2 = DAQ, bit 3 =
-/// STIM, bit 4 = PGM. Only calibration/page switching is served.
-const RESOURCE_CAL_PAG: u8 = 0x01;
+/// STIM, bit 4 = PGM. Calibration/page switching and DAQ are served.
+const RESOURCE_CAL_PAG_DAQ: u8 = 0x01 | 0x04;
+
+/// GET_STATUS session status bit: at least one DAQ list is running.
+const SESSION_DAQ_RUNNING: u8 = 0x40;
 
 /// Maximum CTO (command transfer object) packet length in bytes.
 pub const MAX_CTO: u8 = 8;
@@ -148,6 +151,9 @@ impl<M: Memory> Slave<M> {
             cmd::GET_DAQ_LIST_MODE => self.get_daq_list_mode(params),
             cmd::START_STOP_DAQ_LIST => self.start_stop_daq_list(params),
             cmd::START_STOP_SYNCH => self.start_stop_synch(params),
+            cmd::GET_DAQ_PROCESSOR_INFO => self.get_daq_processor_info(),
+            cmd::GET_DAQ_RESOLUTION_INFO => get_daq_resolution_info(),
+            cmd::GET_DAQ_EVENT_INFO => self.get_daq_event_info(params),
             _ => error(err::CMD_UNKNOWN),
         })
     }
@@ -161,8 +167,8 @@ impl<M: Memory> Slave<M> {
         let [max_dto_0, max_dto_1] = MAX_DTO.to_le_bytes();
         vec![
             PID_RES,
-            RESOURCE_CAL_PAG, // RESOURCE: CAL/PAG served; no DAQ/STIM/PGM yet
-            0x00,             // COMM_MODE_BASIC: bit 0 clear => Intel (little-endian)
+            RESOURCE_CAL_PAG_DAQ, // RESOURCE: CAL/PAG + DAQ served; no STIM/PGM
+            0x00,                 // COMM_MODE_BASIC: bit 0 clear => Intel (little-endian)
             MAX_CTO,
             max_dto_0,
             max_dto_1,
@@ -172,17 +178,28 @@ impl<M: Memory> Slave<M> {
     }
 
     fn get_status(&self) -> Vec<u8> {
+        // CURRENT_SESSION_STATUS: no store/clear requests; DAQ_RUNNING
+        // while any list runs.
+        let session = if self.daq.any_running() {
+            SESSION_DAQ_RUNNING
+        } else {
+            0x00
+        };
         vec![
-            PID_RES, 0x00, // CURRENT_SESSION_STATUS: no store/clear requests, no DAQ
-            0x00, // RESOURCE PROTECTION STATUS: nothing seed&key-protected
+            PID_RES, session, 0x00, // RESOURCE PROTECTION STATUS: nothing seed&key-protected
             0x00, // reserved
             0x00, // SESSION CONFIGURATION ID (u16 LE)
             0x00,
         ]
     }
 
+    /// DISCONNECT ends the session and stops measurement: every DAQ
+    /// list stops and queued DTOs are discarded (no master remains to
+    /// receive them); the allocated configuration survives for a
+    /// reconnecting master.
     fn disconnect(&mut self) -> Vec<u8> {
         self.connected = false;
+        self.daq.stop_all();
         vec![PID_RES]
     }
 
@@ -541,6 +558,41 @@ impl<M: Memory> Slave<M> {
         daq_result(self.daq.synch(mode))
     }
 
+    /// GET_DAQ_PROCESSOR_INFO: DAQ_PROPERTIES (dynamic configuration,
+    /// prescaler supported, timestamps supported), MAX_DAQ 0 (dynamic
+    /// only, no predefined lists), MAX_EVENT_CHANNEL (the declared
+    /// count), MIN_DAQ 0, and DAQ_KEY_BYTE 0x00: Identification field
+    /// type = absolute ODT number, no optimisations.
+    fn get_daq_processor_info(&self) -> Vec<u8> {
+        /// Dynamic DAQ configuration (bit 0), PRESCALER_SUPPORTED
+        /// (bit 1), TIMESTAMP_SUPPORTED (bit 4).
+        const DAQ_PROPERTIES: u8 = 0x01 | 0x02 | 0x10;
+        // Event ids are u16 and unique; saturate into the field.
+        let count = u16::try_from(self.events.len()).unwrap_or(u16::MAX);
+        let [e0, e1] = count.to_le_bytes();
+        vec![PID_RES, DAQ_PROPERTIES, 0x00, 0x00, e0, e1, 0x00, 0x00]
+    }
+
+    /// GET_DAQ_EVENT_INFO parameters: reserved, event channel number
+    /// (u16 LE). Responds with DAQ_EVENT_PROPERTIES (DAQ direction
+    /// only; consistency = event channel, because trigger_event
+    /// samples the whole event as one snapshot), MAX_DAQ_LIST 0xFF
+    /// (no per-event limit), EVENT_CHANNEL_NAME_LENGTH 0 (names are
+    /// served via the A2L, not via MTA upload), TIME_CYCLE/TIME_UNIT
+    /// 0 (not declared cyclic), PRIORITY 0.
+    fn get_daq_event_info(&self, params: &[u8]) -> Vec<u8> {
+        /// DAQ direction (bit 2) + consistency event channel (bit 7).
+        const DAQ_EVENT_PROPERTIES: u8 = 0x04 | 0x80;
+        let Some([_, e0, e1]) = params.first_chunk() else {
+            return error(err::CMD_SYNTAX);
+        };
+        let event = u16::from_le_bytes([*e0, *e1]);
+        if !self.events.iter().any(|e| e.id == event) {
+            return error(err::OUT_OF_RANGE);
+        }
+        vec![PID_RES, DAQ_EVENT_PROPERTIES, 0xFF, 0x00, 0x00, 0x00, 0x00]
+    }
+
     /// Builds `RES + n data bytes` read at `addr`, or the ERR packet
     /// if `n` overflows MAX_CTO or the read leaves the memory region.
     fn read_response(&self, addr: u32, n: u8) -> Result<Vec<u8>, Vec<u8>> {
@@ -568,6 +620,28 @@ impl<M: Memory> Slave<M> {
 
 fn error(code: u8) -> Vec<u8> {
     vec![PID_ERR, code]
+}
+
+/// GET_DAQ_RESOLUTION_INFO: ODT entry granularity 1 byte and
+/// MAX_ODT_ENTRY_SIZE 7 (MAX_DTO minus the PID byte) for DAQ; STIM
+/// is not served (granularity 1, size 0). TIMESTAMP_MODE 0x34: 4-byte
+/// timestamp, unit 1 microsecond, not fixed (lists opt in via
+/// SET_DAQ_LIST_MODE); TIMESTAMP_TICKS 1 — one tick per microsecond,
+/// matching the u32 sim time of trigger_event and GET_DAQ_CLOCK.
+fn get_daq_resolution_info() -> Vec<u8> {
+    /// 4-byte timestamp size (bits 0..2) | unit 1us (3) << 4.
+    const TIMESTAMP_MODE: u8 = 0x04 | (3 << 4);
+    let max_entry = (MAX_DTO - 1) as u8;
+    vec![
+        PID_RES,
+        0x01,
+        max_entry,
+        0x01,
+        0x00,
+        TIMESTAMP_MODE,
+        0x01,
+        0x00,
+    ]
 }
 
 /// The RES packet for a successful DAQ configuration command, or the

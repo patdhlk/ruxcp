@@ -10,10 +10,10 @@ fn slave() -> Slave<StubMemory> {
 /// CONNECT response: PID 0xFF, resource byte, comm_mode_basic
 /// (Intel/little-endian byte order => bit 0 clear), MAX_CTO,
 /// MAX_DTO (u16 LE), protocol layer version, transport layer version.
-// RESOURCE 0x01: the CAL/PAG resource (bit 0) is available —
-// DOWNLOAD/MODIFY_BITS and the page switching commands are served.
-// DAQ (0x04), STIM (0x08) and PGM (0x10) are not implemented yet.
-const CONNECT_RESPONSE: [u8; 8] = [0xFF, 0x01, 0x00, 0x08, 0x08, 0x00, 0x01, 0x01];
+// RESOURCE 0x05: the CAL/PAG resource (bit 0) — DOWNLOAD/MODIFY_BITS
+// and the page switching commands — and DAQ (bit 2) are served.
+// STIM (0x08) and PGM (0x10) are not implemented.
+const CONNECT_RESPONSE: [u8; 8] = [0xFF, 0x05, 0x00, 0x08, 0x08, 0x00, 0x01, 0x01];
 
 #[test]
 fn connect_returns_positive_response_with_comm_parameters() {

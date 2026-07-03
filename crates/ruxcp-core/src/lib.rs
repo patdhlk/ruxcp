@@ -37,6 +37,9 @@ pub mod cmd {
     pub const START_STOP_DAQ_LIST: u8 = 0xDE;
     pub const START_STOP_SYNCH: u8 = 0xDD;
     pub const GET_DAQ_CLOCK: u8 = 0xDC;
+    pub const GET_DAQ_PROCESSOR_INFO: u8 = 0xDA;
+    pub const GET_DAQ_RESOLUTION_INFO: u8 = 0xD9;
+    pub const GET_DAQ_EVENT_INFO: u8 = 0xD7;
     pub const FREE_DAQ: u8 = 0xD6;
     pub const ALLOC_DAQ: u8 = 0xD5;
     pub const ALLOC_ODT: u8 = 0xD4;

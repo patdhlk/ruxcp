@@ -416,6 +416,22 @@ impl DaqEngine {
         Ok(())
     }
 
+    /// Whether any DAQ list is currently running (GET_STATUS's
+    /// DAQ_RUNNING session bit).
+    pub(crate) fn any_running(&self) -> bool {
+        self.lists.iter().any(|l| l.running)
+    }
+
+    /// Stops measurement without touching the allocated configuration
+    /// (DISCONNECT): every list stops, queued DTOs are discarded.
+    pub(crate) fn stop_all(&mut self) {
+        for l in &mut self.lists {
+            l.running = false;
+            l.selected = false;
+        }
+        self.dtos.clear();
+    }
+
     /// Invalidates the configuration (spec: after ERR_MEMORY_OVERFLOW
     /// the whole DAQ configuration is invalid until FREE_DAQ).
     fn overflow(&mut self) -> DaqError {
