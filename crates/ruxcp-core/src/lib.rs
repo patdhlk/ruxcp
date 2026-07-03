@@ -8,7 +8,7 @@ mod memory;
 mod segmented;
 mod slave;
 
-pub use memory::{Memory, OutOfRange, StubMemory};
+pub use memory::{Memory, OutOfRange, StubMemory, WriteError};
 pub use segmented::{LayoutError, PageAccess, PageSpec, SegmentedMemory, SegmentedMemoryBuilder};
 pub use slave::Slave;
 
@@ -20,6 +20,7 @@ pub mod cmd {
     pub const SET_MTA: u8 = 0xF6;
     pub const UPLOAD: u8 = 0xF5;
     pub const SHORT_UPLOAD: u8 = 0xF4;
+    pub const DOWNLOAD: u8 = 0xF0;
 }
 
 /// Packet identifier of a positive response (RES).
@@ -32,4 +33,5 @@ pub mod err {
     pub const CMD_UNKNOWN: u8 = 0x20;
     pub const CMD_SYNTAX: u8 = 0x21;
     pub const OUT_OF_RANGE: u8 = 0x22;
+    pub const WRITE_PROTECTED: u8 = 0x30;
 }

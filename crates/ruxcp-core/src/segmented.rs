@@ -8,7 +8,7 @@
 //! selectors, which is why "which page serves this access" lives in
 //! one place ([`Segment::active_page`]).
 
-use crate::memory::{Memory, OutOfRange};
+use crate::memory::{Memory, OutOfRange, WriteError};
 
 /// Access permission of one calibration page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,6 +118,10 @@ impl Segment {
     fn active_page(&self) -> &Page {
         &self.pages[self.active]
     }
+
+    fn active_page_mut(&mut self) -> &mut Page {
+        &mut self.pages[self.active]
+    }
 }
 
 /// The slave's virtual address space, built from declared segments.
@@ -155,6 +159,13 @@ impl Memory for SegmentedMemory {
         let (i, offset) = self.resolve(addr, buf.len())?;
         let data = &self.segments[i].active_page().data;
         buf.copy_from_slice(&data[offset..offset + buf.len()]);
+        Ok(())
+    }
+
+    fn write(&mut self, addr: u32, data: &[u8]) -> Result<(), WriteError> {
+        let (i, offset) = self.resolve(addr, data.len())?;
+        let page = self.segments[i].active_page_mut();
+        page.data[offset..offset + data.len()].copy_from_slice(data);
         Ok(())
     }
 }

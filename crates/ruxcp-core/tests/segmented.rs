@@ -2,7 +2,9 @@
 //! segment declaration, address resolution, and reads through the
 //! active page — exercised directly and through the [`Slave`].
 
-use ruxcp_core::{LayoutError, Memory, OutOfRange, PageAccess, PageSpec, SegmentedMemory, Slave};
+use ruxcp_core::{
+    LayoutError, Memory, OutOfRange, PageAccess, PageSpec, SegmentedMemory, Slave, WriteError,
+};
 
 /// Two segments with a gap between them:
 ///   segment 0: 8 bytes at 0x0001_0000, RAM page initialized DE..44
@@ -188,6 +190,57 @@ fn the_first_declared_page_is_the_active_page() {
     let mut buf = [0u8; 2];
     mem.read(0x1000, &mut buf).unwrap();
     assert_eq!(buf, [0xAA, 0xBB]);
+}
+
+#[test]
+fn writes_land_in_the_active_ram_page() {
+    let mut mem = two_segments();
+    mem.write(0x0001_0002, &[0xA0, 0xA1]).unwrap();
+    let mut buf = [0u8; 4];
+    mem.read(0x0001_0000, &mut buf).unwrap();
+    assert_eq!(buf, [0xDE, 0xAD, 0xA0, 0xA1]);
+}
+
+#[test]
+fn writes_outside_or_crossing_segments_are_out_of_range() {
+    let mut mem = two_segments();
+    // In the gap between segments.
+    assert_eq!(mem.write(0x0001_8000, &[0x00]), Err(WriteError::OutOfRange));
+    // Starting inside segment 0 but running past its end.
+    assert_eq!(
+        mem.write(0x0001_0006, &[0, 0, 0, 0]),
+        Err(WriteError::OutOfRange)
+    );
+    // The failed writes touched nothing.
+    let mut buf = [0u8; 2];
+    mem.read(0x0001_0006, &mut buf).unwrap();
+    assert_eq!(buf, [0x33, 0x44]);
+}
+
+#[test]
+fn slave_download_to_a_ram_page_reads_back_changed() {
+    let mut s = Slave::new(two_segments());
+    s.handle_command(&[0xFF, 0x00]);
+    // SET_MTA to segment 0's base, DOWNLOAD 4 bytes.
+    s.handle_command(&[0xF6, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00]);
+    let resp = s.handle_command(&[0xF0, 0x04, 0x01, 0x02, 0x03, 0x04]);
+    assert_eq!(resp.as_deref(), Some(&[0xFF][..]));
+    // Read back through SHORT_UPLOAD: the page changed.
+    let resp = s.handle_command(&[0xF4, 0x04, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00]);
+    assert_eq!(resp.as_deref(), Some(&[0xFF, 0x01, 0x02, 0x03, 0x04][..]));
+}
+
+#[test]
+fn slave_download_crossing_a_segment_boundary_is_out_of_range() {
+    let mut s = Slave::new(two_segments());
+    s.handle_command(&[0xFF, 0x00]);
+    // MTA two bytes before segment 0's end, then a 4-byte DOWNLOAD.
+    s.handle_command(&[0xF6, 0x00, 0x00, 0x00, 0x06, 0x00, 0x01, 0x00]);
+    let resp = s.handle_command(&[0xF0, 0x04, 0x01, 0x02, 0x03, 0x04]);
+    assert_eq!(resp.as_deref(), Some(&[0xFE, 0x22][..]));
+    // Nothing was written.
+    let resp = s.handle_command(&[0xF4, 0x02, 0x00, 0x00, 0x06, 0x00, 0x01, 0x00]);
+    assert_eq!(resp.as_deref(), Some(&[0xFF, 0x33, 0x44][..]));
 }
 
 #[test]

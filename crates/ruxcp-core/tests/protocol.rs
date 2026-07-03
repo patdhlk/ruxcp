@@ -195,6 +195,54 @@ fn short_upload_errors_mirror_upload_errors() {
 }
 
 #[test]
+fn download_writes_at_the_mta_and_post_increments_it() {
+    let mut s = connected_slave();
+    s.handle_command(&set_mta(0x00, 0x0001_0000));
+    let resp = s.handle_command(&[0xF0, 0x02, 0xA0, 0xA1]);
+    assert_eq!(resp.as_deref(), Some(&[0xFF][..]));
+    // The MTA advanced: the next DOWNLOAD continues where it left off.
+    let resp = s.handle_command(&[0xF0, 0x02, 0xA2, 0xA3]);
+    assert_eq!(resp.as_deref(), Some(&[0xFF][..]));
+    let resp = s.handle_command(&short_upload(0x04, 0x00, 0x0001_0000));
+    assert_eq!(resp.as_deref(), Some(&[0xFF, 0xA0, 0xA1, 0xA2, 0xA3][..]));
+}
+
+#[test]
+fn download_past_the_region_end_is_out_of_range_and_leaves_mta_intact() {
+    let mut s = connected_slave();
+    s.handle_command(&set_mta(0x00, 0x0001_0006));
+    let resp = s.handle_command(&[0xF0, 0x04, 0x01, 0x02, 0x03, 0x04]);
+    assert_eq!(resp.as_deref(), Some(&[0xFE, 0x22][..]));
+    // The failed DOWNLOAD wrote nothing and did not advance the MTA.
+    let resp = s.handle_command(&[0xF5, 0x02]);
+    assert_eq!(resp.as_deref(), Some(&[0xFF, 0x33, 0x44][..]));
+}
+
+#[test]
+fn download_larger_than_max_cto_payload_is_out_of_range() {
+    let mut s = connected_slave();
+    s.handle_command(&set_mta(0x00, 0x0001_0000));
+    // MAX_CTO is 8: PID + n + at most 6 data bytes.
+    let resp = s.handle_command(&[0xF0, 0x07, 1, 2, 3, 4, 5, 6, 7]);
+    assert_eq!(resp.as_deref(), Some(&[0xFE, 0x22][..]));
+}
+
+#[test]
+fn truncated_download_is_a_syntax_error() {
+    let mut s = connected_slave();
+    s.handle_command(&set_mta(0x00, 0x0001_0000));
+    // Missing the element count entirely.
+    let resp = s.handle_command(&[0xF0]);
+    assert_eq!(resp.as_deref(), Some(&[0xFE, 0x21][..]));
+    // Fewer data bytes than the count announces.
+    let resp = s.handle_command(&[0xF0, 0x03, 0x01]);
+    assert_eq!(resp.as_deref(), Some(&[0xFE, 0x21][..]));
+    // Neither attempt wrote anything.
+    let resp = s.handle_command(&[0xF5, 0x01]);
+    assert_eq!(resp.as_deref(), Some(&[0xFF, 0xDE][..]));
+}
+
+#[test]
 fn unknown_command_while_connected_is_err_cmd_unknown() {
     let mut s = slave();
     s.handle_command(&[0xFF, 0x00]);

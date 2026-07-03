@@ -1,4 +1,4 @@
-use crate::{Memory, PID_ERR, PID_RES, cmd, err};
+use crate::{Memory, PID_ERR, PID_RES, WriteError, cmd, err};
 
 /// Maximum CTO (command transfer object) packet length in bytes.
 pub const MAX_CTO: u8 = 8;
@@ -49,6 +49,7 @@ impl<M: Memory> Slave<M> {
             cmd::SET_MTA => self.set_mta(params),
             cmd::UPLOAD => self.upload(params),
             cmd::SHORT_UPLOAD => self.short_upload(params),
+            cmd::DOWNLOAD => self.download(params),
             _ => error(err::CMD_UNKNOWN),
         })
     }
@@ -134,6 +135,28 @@ impl<M: Memory> Slave<M> {
         }
     }
 
+    /// DOWNLOAD parameters: number of data elements, data bytes.
+    /// Writes at the MTA and post-increments it on success. Standard
+    /// (non-block) mode only: at most MAX_CTO-2 data bytes fit.
+    fn download(&mut self, params: &[u8]) -> Vec<u8> {
+        let Some((&n, data)) = params.split_first() else {
+            return error(err::CMD_SYNTAX);
+        };
+        if usize::from(n) > usize::from(MAX_CTO) - 2 {
+            return error(err::OUT_OF_RANGE);
+        }
+        let Some(data) = data.get(..usize::from(n)) else {
+            return error(err::CMD_SYNTAX);
+        };
+        match self.write_response(self.mta, data) {
+            Ok(resp) => {
+                self.mta = self.mta.wrapping_add(u32::from(n));
+                resp
+            }
+            Err(resp) => resp,
+        }
+    }
+
     /// Builds `RES + n data bytes` read at `addr`, or the ERR packet
     /// if `n` overflows MAX_CTO or the read leaves the memory region.
     fn read_response(&self, addr: u32, n: u8) -> Result<Vec<u8>, Vec<u8>> {
@@ -145,6 +168,16 @@ impl<M: Memory> Slave<M> {
         match self.memory.read(addr, &mut resp[1..]) {
             Ok(()) => Ok(resp),
             Err(_) => Err(error(err::OUT_OF_RANGE)),
+        }
+    }
+
+    /// Builds the RES packet for a write of `data` at `addr`, or the
+    /// ERR packet distinguishing addressing from permission failures.
+    fn write_response(&mut self, addr: u32, data: &[u8]) -> Result<Vec<u8>, Vec<u8>> {
+        match self.memory.write(addr, data) {
+            Ok(()) => Ok(vec![PID_RES]),
+            Err(WriteError::OutOfRange) => Err(error(err::OUT_OF_RANGE)),
+            Err(WriteError::WriteProtected) => Err(error(err::WRITE_PROTECTED)),
         }
     }
 }
