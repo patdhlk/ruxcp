@@ -10,7 +10,10 @@ fn slave() -> Slave<StubMemory> {
 /// CONNECT response: PID 0xFF, resource byte, comm_mode_basic
 /// (Intel/little-endian byte order => bit 0 clear), MAX_CTO,
 /// MAX_DTO (u16 LE), protocol layer version, transport layer version.
-const CONNECT_RESPONSE: [u8; 8] = [0xFF, 0x00, 0x00, 0x08, 0x08, 0x00, 0x01, 0x01];
+// RESOURCE 0x01: the CAL/PAG resource (bit 0) is available —
+// DOWNLOAD/MODIFY_BITS and the page switching commands are served.
+// DAQ (0x04), STIM (0x08) and PGM (0x10) are not implemented yet.
+const CONNECT_RESPONSE: [u8; 8] = [0xFF, 0x01, 0x00, 0x08, 0x08, 0x00, 0x01, 0x01];
 
 #[test]
 fn connect_returns_positive_response_with_comm_parameters() {
@@ -103,6 +106,17 @@ fn pag_page_switching_over_unsegmented_memory_is_segment_not_valid() {
     let resp = s.handle_command(&[0xEB, 0x82, 0x00, 0x00]);
     assert_eq!(resp.as_deref(), Some(&[0xFE, 0x28][..]));
     let resp = s.handle_command(&[0xEA, 0x01, 0x00]);
+    assert_eq!(resp.as_deref(), Some(&[0xFE, 0x28][..]));
+}
+
+#[test]
+fn pag_info_over_unsegmented_memory_reports_zero_segments() {
+    let mut s = connected_slave();
+    // GET_PAG_PROCESSOR_INFO: zero segments, no freeze.
+    let resp = s.handle_command(&[0xE9]);
+    assert_eq!(resp.as_deref(), Some(&[0xFF, 0x00, 0x00][..]));
+    // GET_SEGMENT_INFO on any segment: ERR_SEGMENT_NOT_VALID.
+    let resp = s.handle_command(&[0xE8, 0x01, 0x00, 0x00, 0x00]);
     assert_eq!(resp.as_deref(), Some(&[0xFE, 0x28][..]));
 }
 

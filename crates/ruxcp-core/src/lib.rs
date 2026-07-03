@@ -8,7 +8,7 @@ mod memory;
 mod segmented;
 mod slave;
 
-pub use memory::{Accessor, Memory, OutOfRange, PageError, StubMemory, WriteError};
+pub use memory::{Accessor, Memory, OutOfRange, PageError, SegmentInfo, StubMemory, WriteError};
 pub use segmented::{LayoutError, PageAccess, PageSpec, SegmentedMemory, SegmentedMemoryBuilder};
 pub use slave::Slave;
 
@@ -25,6 +25,8 @@ pub mod cmd {
     pub const MODIFY_BITS: u8 = 0xEC;
     pub const SET_CAL_PAGE: u8 = 0xEB;
     pub const GET_CAL_PAGE: u8 = 0xEA;
+    pub const GET_PAG_PROCESSOR_INFO: u8 = 0xE9;
+    pub const GET_SEGMENT_INFO: u8 = 0xE8;
     pub const COPY_CAL_PAGE: u8 = 0xE4;
 }
 

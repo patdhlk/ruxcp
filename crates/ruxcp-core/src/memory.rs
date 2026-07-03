@@ -41,6 +41,17 @@ impl core::fmt::Display for PageError {
 
 impl core::error::Error for PageError {}
 
+/// The declared shape of one segment, served to GET_SEGMENT_INFO.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SegmentInfo {
+    /// Base address in the virtual address space.
+    pub base: u32,
+    /// Length in bytes.
+    pub length: u32,
+    /// Number of pages (MAX_PAGES).
+    pub pages: u8,
+}
+
 /// An access touched an address not backed by the region; command
 /// handlers map this to `ERR_OUT_OF_RANGE`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,6 +141,19 @@ pub trait Memory {
     ) -> Result<(), PageError> {
         let _ = (src_segment, src_page, dst_segment, dst_page);
         Err(PageError::SegmentNotValid)
+    }
+
+    /// Number of declared segments (GET_PAG_PROCESSOR_INFO's
+    /// MAX_SEGMENT).
+    fn segment_count(&self) -> u8 {
+        0
+    }
+
+    /// The declared shape of the segment with number `segment`, or
+    /// `None` if there is no such segment (GET_SEGMENT_INFO).
+    fn segment_info(&self, segment: u8) -> Option<SegmentInfo> {
+        let _ = segment;
+        None
     }
 }
 

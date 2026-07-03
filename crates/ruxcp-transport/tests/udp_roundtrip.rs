@@ -64,7 +64,7 @@ async fn master_uploads_known_bytes_over_udp() {
 
     let (ctr, resp) = master.request(&[0xFF, 0x00]);
     assert_eq!(ctr, 0, "first slave frame counter");
-    assert_eq!(resp, [0xFF, 0x00, 0x00, 0x08, 0x08, 0x00, 0x01, 0x01]);
+    assert_eq!(resp, [0xFF, 0x01, 0x00, 0x08, 0x08, 0x00, 0x01, 0x01]);
 
     let (ctr, resp) = master.request(&[0xFD]);
     assert_eq!(ctr, 1, "slave counter free-runs");

@@ -8,7 +8,7 @@
 //! XCP selector (the [`Memory`] impl), the vECU binding through the
 //! ECU selector ([`SegmentedMemory::ecu_read`]).
 
-use crate::memory::{Accessor, Memory, OutOfRange, PageError, WriteError};
+use crate::memory::{Accessor, Memory, OutOfRange, PageError, SegmentInfo, WriteError};
 
 /// Access permission of one calibration page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -282,6 +282,21 @@ impl Memory for SegmentedMemory {
         }
         dst.data.copy_from_slice(&data);
         Ok(())
+    }
+
+    fn segment_count(&self) -> u8 {
+        // Segment numbers are u8 and unique, so at most 256 exist;
+        // saturate the count into the protocol's u8 field.
+        u8::try_from(self.segments.len()).unwrap_or(u8::MAX)
+    }
+
+    fn segment_info(&self, segment: u8) -> Option<SegmentInfo> {
+        let seg = self.segment(segment).ok()?;
+        Some(SegmentInfo {
+            base: seg.base,
+            length: seg.length,
+            pages: u8::try_from(seg.pages.len()).unwrap_or(u8::MAX),
+        })
     }
 }
 

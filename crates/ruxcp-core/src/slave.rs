@@ -7,6 +7,10 @@ const MODE_XCP: u8 = 0x02;
 /// SET_CAL_PAGE mode bit: apply to ALL segments.
 const MODE_ALL: u8 = 0x80;
 
+/// CONNECT RESOURCE byte: bit 0 = CAL/PAG, bit 2 = DAQ, bit 3 =
+/// STIM, bit 4 = PGM. Only calibration/page switching is served.
+const RESOURCE_CAL_PAG: u8 = 0x01;
+
 /// Maximum CTO (command transfer object) packet length in bytes.
 pub const MAX_CTO: u8 = 8;
 /// Maximum DTO (data transfer object) packet length in bytes.
@@ -72,6 +76,8 @@ impl<M: Memory> Slave<M> {
             cmd::MODIFY_BITS => self.modify_bits(params),
             cmd::SET_CAL_PAGE => self.set_cal_page(params),
             cmd::GET_CAL_PAGE => self.get_cal_page(params),
+            cmd::GET_PAG_PROCESSOR_INFO => self.get_pag_processor_info(),
+            cmd::GET_SEGMENT_INFO => self.get_segment_info(params),
             cmd::COPY_CAL_PAGE => self.copy_cal_page(params),
             _ => error(err::CMD_UNKNOWN),
         })
@@ -86,8 +92,8 @@ impl<M: Memory> Slave<M> {
         let [max_dto_0, max_dto_1] = MAX_DTO.to_le_bytes();
         vec![
             PID_RES,
-            0x00, // RESOURCE: no optional resources yet
-            0x00, // COMM_MODE_BASIC: bit 0 clear => Intel (little-endian)
+            RESOURCE_CAL_PAG, // RESOURCE: CAL/PAG served; no DAQ/STIM/PGM yet
+            0x00,             // COMM_MODE_BASIC: bit 0 clear => Intel (little-endian)
             MAX_CTO,
             max_dto_0,
             max_dto_1,
@@ -249,6 +255,38 @@ impl<M: Memory> Slave<M> {
         match self.memory.get_page(accessor, *segment) {
             Ok(page) => vec![PID_RES, 0x00, 0x00, page],
             Err(e) => page_error(e),
+        }
+    }
+
+    /// GET_PAG_PROCESSOR_INFO: responds with MAX_SEGMENT (the number
+    /// of declared segments) and PAG_PROPERTIES (bit 0 =
+    /// FREEZE_SUPPORTED — not supported, so 0).
+    fn get_pag_processor_info(&self) -> Vec<u8> {
+        vec![PID_RES, self.memory.segment_count(), 0x00]
+    }
+
+    /// GET_SEGMENT_INFO parameters: mode, logical segment number,
+    /// SEGMENT_INFO selector, mapping index. Mode 0 answers basic
+    /// address info (selector 0 = address, 1 = length), mode 1 the
+    /// standard info (MAX_PAGES, ADDRESS_EXTENSION 0, MAX_MAPPING 0,
+    /// no compression/encryption). Mode 2 (address mapping) and
+    /// beyond are answered ERR_OUT_OF_RANGE: with MAX_MAPPING = 0 no
+    /// mapping exists to describe.
+    fn get_segment_info(&self, params: &[u8]) -> Vec<u8> {
+        let Some([mode, segment, info, _mapping]) = params.first_chunk() else {
+            return error(err::CMD_SYNTAX);
+        };
+        let Some(seg) = self.memory.segment_info(*segment) else {
+            return error(err::SEGMENT_NOT_VALID);
+        };
+        match (mode, info) {
+            (0, 0) | (0, 1) => {
+                let value = if *info == 0 { seg.base } else { seg.length };
+                let [b0, b1, b2, b3] = value.to_le_bytes();
+                vec![PID_RES, 0x00, 0x00, 0x00, b0, b1, b2, b3]
+            }
+            (1, _) => vec![PID_RES, seg.pages, 0x00, 0x00, 0x00, 0x00],
+            _ => error(err::OUT_OF_RANGE),
         }
     }
 

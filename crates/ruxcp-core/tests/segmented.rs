@@ -523,6 +523,71 @@ fn copy_cal_page_rejects_bad_segments_pages_and_length_mismatch() {
 }
 
 #[test]
+fn get_pag_processor_info_reports_segment_count_without_freeze() {
+    let mut s = Slave::new(two_segments());
+    s.handle_command(&[0xFF, 0x00]);
+    // Response: RES, MAX_SEGMENT, PAG_PROPERTIES (bit 0 =
+    // FREEZE_SUPPORTED, not advertised).
+    let resp = s.handle_command(&[0xE9]);
+    assert_eq!(resp.as_deref(), Some(&[0xFF, 0x02, 0x00][..]));
+}
+
+#[test]
+fn get_segment_info_serves_address_length_and_standard_info() {
+    // two_segments: segment 0 is 8 bytes at 0x0001_0000 (1 page),
+    // segment 1 is 4 bytes at 0x0002_0000 (1 page).
+    let mut s = Slave::new(two_segments());
+    s.handle_command(&[0xFF, 0x00]);
+    // Mode 0 (basic address info), SEGMENT_INFO 0 = address:
+    // RES, 3 reserved bytes, u32 LE.
+    let resp = s.handle_command(&[0xE8, 0x00, 0x01, 0x00, 0x00]);
+    assert_eq!(
+        resp.as_deref(),
+        Some(&[0xFF, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00][..])
+    );
+    // Mode 0, SEGMENT_INFO 1 = length.
+    let resp = s.handle_command(&[0xE8, 0x00, 0x00, 0x01, 0x00]);
+    assert_eq!(
+        resp.as_deref(),
+        Some(&[0xFF, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00][..])
+    );
+    // Mode 0 with any other SEGMENT_INFO selector is out of range.
+    let resp = s.handle_command(&[0xE8, 0x00, 0x00, 0x02, 0x00]);
+    assert_eq!(resp.as_deref(), Some(&[0xFE, 0x22][..]));
+    // Mode 1 (standard info): RES, MAX_PAGES, ADDRESS_EXTENSION,
+    // MAX_MAPPING, COMPRESSION_METHOD, ENCRYPTION_METHOD.
+    let resp = s.handle_command(&[0xE8, 0x01, 0x00, 0x00, 0x00]);
+    assert_eq!(
+        resp.as_deref(),
+        Some(&[0xFF, 0x01, 0x00, 0x00, 0x00, 0x00][..])
+    );
+    // Unknown segment number: ERR_SEGMENT_NOT_VALID.
+    let resp = s.handle_command(&[0xE8, 0x01, 0x07, 0x00, 0x00]);
+    assert_eq!(resp.as_deref(), Some(&[0xFE, 0x28][..]));
+    // Mode 2 (address mapping): MAX_MAPPING is 0, no mapping exists
+    // — out of range. Higher modes likewise.
+    let resp = s.handle_command(&[0xE8, 0x02, 0x00, 0x00, 0x00]);
+    assert_eq!(resp.as_deref(), Some(&[0xFE, 0x22][..]));
+    let resp = s.handle_command(&[0xE8, 0x03, 0x00, 0x00, 0x00]);
+    assert_eq!(resp.as_deref(), Some(&[0xFE, 0x22][..]));
+    // Truncated packet: ERR_CMD_SYNTAX.
+    let resp = s.handle_command(&[0xE8, 0x01, 0x00]);
+    assert_eq!(resp.as_deref(), Some(&[0xFE, 0x21][..]));
+}
+
+#[test]
+fn get_segment_info_reports_page_count_per_segment() {
+    let mut s = Slave::new(working_and_reference());
+    s.handle_command(&[0xFF, 0x00]);
+    // Segment 2 has two pages.
+    let resp = s.handle_command(&[0xE8, 0x01, 0x02, 0x00, 0x00]);
+    assert_eq!(
+        resp.as_deref(),
+        Some(&[0xFF, 0x02, 0x00, 0x00, 0x00, 0x00][..])
+    );
+}
+
+#[test]
 fn slave_download_to_a_rom_page_is_err_write_protected() {
     let mut s = Slave::new(two_segments());
     s.handle_command(&[0xFF, 0x00]);
