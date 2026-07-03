@@ -5,7 +5,7 @@ edition.workspace = true
 
 [dependencies]
 ruxcp-core = { path = "../ruxcp-core" }
-tokio = { version = "1", features = ["rt", "net"] }
+tokio = { version = "1", features = ["rt", "net", "io-util"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "net", "macros", "time"] }
