@@ -41,7 +41,7 @@ Issues
 
 .. issue:: ASAM segment/page virtual memory model with calibration commands
    :id: ISSUE_0003
-   :status: in-progress
+   :status: done
    :kind: feature
    :implements: REQ_0003
 
