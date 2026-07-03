@@ -321,6 +321,42 @@ fn disconnect_applies_pending_writes() {
     assert_eq!(s.apply_pending_writes(), 0);
 }
 
+// --- Torn-write test: all-or-nothing at every observable point --------
+
+#[test]
+fn ecu_read_never_observes_a_partially_applied_download() {
+    // Single-threaded interleaving: the sim-side observation points
+    // are exactly the states ecu_read can ever see (transports hold
+    // one mutex around every slave call, so no other interleavings
+    // exist). At each point the 4-byte value must be all-old or
+    // all-new — never a mix.
+    let mut s = ram_slave();
+    let old = [0x10, 0x11, 0x12, 0x13];
+    let new = [0xE0, 0xE1, 0xE2, 0xE3];
+    let observe = |s: &Slave<SegmentedMemory>, at: &str| {
+        let got = ecu4(s, 0x1000);
+        assert!(got == old || got == new, "torn value {got:02x?} {at}");
+        got
+    };
+
+    observe(&s, "before anything");
+    s.handle_command(&set_mta(0x1000));
+    observe(&s, "after SET_MTA");
+    // The new value arrives split across two DOWNLOADs — the torn
+    // window an immediate-apply slave would expose between them.
+    s.handle_command(&[0xF0, 0x02, 0xE0, 0xE1]);
+    assert_eq!(observe(&s, "between the two DOWNLOAD halves"), old);
+    s.handle_command(&[0xF0, 0x02, 0xE2, 0xE3]);
+    assert_eq!(observe(&s, "after the second DOWNLOAD half"), old);
+    // A verification UPLOAD by the master changes nothing sim-side.
+    s.handle_command(&short_upload(4, 0x1000));
+    assert_eq!(observe(&s, "after the master's read-back"), old);
+    // The sync point flips the observable value old -> new in one
+    // step: both halves land inside one uninterruptible drain.
+    s.apply_pending_writes();
+    assert_eq!(observe(&s, "after the sync point"), new);
+}
+
 // --- Failing writes still ERR at command time ------------------------
 
 #[test]

@@ -78,6 +78,15 @@ impl<M: Memory> SharedSlave<M> {
         self.lock().set_sim_time(sim_time);
     }
 
+    /// [`Slave::apply_pending_writes`] under the lock — the sync
+    /// point for vECUs stepping without measurement (REQ_0006):
+    /// queued XCP calibration writes land atomically with respect to
+    /// everything else on this handle. Measuring vECUs get the same
+    /// drain for free at the top of [`Self::trigger_event`].
+    pub fn apply_pending_writes(&self) -> usize {
+        self.lock().apply_pending_writes()
+    }
+
     /// Runs `f` on the slave under the lock — the general-purpose
     /// access for the vECU side (e.g. mutating memory between
     /// triggers, or reading [`Slave::daq_overflow_events`]).

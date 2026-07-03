@@ -29,7 +29,8 @@
 
 pub use ruxcp_core::{
     Accessor, DAQ_QUEUE_CAPACITY, Direction, EventChannel, LayoutError, Memory, OutOfRange,
-    PID_ERR, PID_RES, PageAccess, PageError, PageSpec, SegmentInfo, SegmentedMemory,
-    SegmentedMemoryBuilder, Slave, StubMemory, UnknownEvent, WriteError, cmd, err,
+    PENDING_WRITE_CAPACITY, PID_ERR, PID_RES, PageAccess, PageError, PageSpec, SegmentInfo,
+    SegmentedMemory, SegmentedMemoryBuilder, Slave, StubMemory, UnknownEvent, WriteError,
+    WriteTarget, cmd, err,
 };
 pub use ruxcp_transport::{SharedSlave, TcpServer, Transport, UdpServer, frame};
