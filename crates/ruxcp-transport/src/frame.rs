@@ -29,3 +29,36 @@ pub fn decode(message: &[u8]) -> Option<(u16, &[u8])> {
     let packet = rest.get(..len)?;
     Some((ctr, packet))
 }
+
+/// Incrementally reframes a byte stream into XCPonEth messages.
+///
+/// Stream transports (TCP) deliver arbitrary chunks: one message may
+/// arrive split across several chunks, and one chunk may carry several
+/// messages. Feed chunks in with [`push`](Self::push) and drain
+/// complete messages with [`next_message`](Self::next_message); the
+/// yielded sequence is independent of the chunk boundaries.
+#[derive(Debug, Default)]
+pub struct Reframer {
+    buf: Vec<u8>,
+}
+
+impl Reframer {
+    /// Creates an empty reframer.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Appends one received chunk to the internal buffer.
+    pub fn push(&mut self, chunk: &[u8]) {
+        self.buf.extend_from_slice(chunk);
+    }
+
+    /// Removes and returns the next complete message as
+    /// `(ctr, xcp packet)`, or `None` until more bytes arrive.
+    pub fn next_message(&mut self) -> Option<(u16, Vec<u8>)> {
+        let (ctr, packet) = decode(&self.buf)?;
+        let packet = packet.to_vec();
+        self.buf.drain(..HEADER_LEN + packet.len());
+        Some((ctr, packet))
+    }
+}
