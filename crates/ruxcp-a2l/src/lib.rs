@@ -34,6 +34,9 @@
 //!   `NO_COMPU_METHOD`.
 
 mod emit;
+mod parse;
+
+pub use parse::ParseError;
 
 /// The eight ASAM scalar datatypes carried by measurements and
 /// characteristics.
