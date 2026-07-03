@@ -371,6 +371,36 @@ fn set_cal_page_all_segments_bit_switches_every_segment() {
 }
 
 #[test]
+fn xcp_on_reference_page_while_the_ecu_keeps_reading_working_values() {
+    // The ISSUE_0004 verify scenario: ECU stays on the working page,
+    // the master switches only XCP access to the reference page —
+    // UPLOAD returns reference contents while the vECU-facing read
+    // path still sees working values.
+    let mut s = Slave::new(working_and_reference());
+    s.handle_command(&[0xFF, 0x00]);
+
+    // The working page has been calibrated away from the reference.
+    s.handle_command(&[0xF6, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00]);
+    let resp = s.handle_command(&[0xF0, 0x04, 0x01, 0x02, 0x03, 0x04]);
+    assert_eq!(resp.as_deref(), Some(&[0xFF][..]));
+
+    // Master: SET_CAL_PAGE mode=XCP only, segment 2, page 1.
+    let resp = s.handle_command(&[0xEB, 0x02, 0x02, 0x01]);
+    assert_eq!(resp.as_deref(), Some(&[0xFF][..]));
+
+    // UPLOAD sees the (pristine) reference page...
+    s.handle_command(&[0xF6, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00]);
+    let resp = s.handle_command(&[0xF5, 0x04]);
+    assert_eq!(resp.as_deref(), Some(&[0xFF, 0x90, 0x91, 0x92, 0x93][..]));
+
+    // ...while the vECU binding still reads the calibrated working
+    // values through the ECU selector.
+    let mut ecu = [0u8; 4];
+    s.memory().ecu_read(0x1000, &mut ecu).unwrap();
+    assert_eq!(ecu, [0x01, 0x02, 0x03, 0x04]);
+}
+
+#[test]
 fn set_cal_page_rejects_bad_segment_page_and_mode() {
     let mut s = Slave::new(working_and_reference());
     s.handle_command(&[0xFF, 0x00]);

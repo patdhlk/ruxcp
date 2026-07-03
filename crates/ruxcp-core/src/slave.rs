@@ -41,6 +41,13 @@ impl<M: Memory> Slave<M> {
         self.connected
     }
 
+    /// The memory behind this slave — the ECU-side seam: the vECU
+    /// binding (and the future DAQ sampler) reads through it, e.g.
+    /// via [`crate::SegmentedMemory::ecu_read`].
+    pub fn memory(&self) -> &M {
+        &self.memory
+    }
+
     /// Handles one incoming CMD packet and returns the response
     /// packet, or `None` where the protocol says not to respond
     /// (before CONNECT, a slave only answers CONNECT).
