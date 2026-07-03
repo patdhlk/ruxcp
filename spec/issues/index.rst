@@ -72,7 +72,7 @@ Issues
 
 .. issue:: Event-pumped DAQ engine with dynamic allocation and sim-time clocks
    :id: ISSUE_0005
-   :status: in-progress
+   :status: done
    :kind: feature
    :implements: REQ_0005, REQ_0007, REQ_0008
 
@@ -91,7 +91,7 @@ Issues
 
 .. issue:: Queued calibration writes applied at vECU sync points
    :id: ISSUE_0006
-   :status: ready-for-agent
+   :status: in-progress
    :kind: feature
    :implements: REQ_0006
 
