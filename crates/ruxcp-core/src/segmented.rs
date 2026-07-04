@@ -22,6 +22,103 @@ pub enum PageAccess {
     ReadWrite,
 }
 
+/// User-supplied storage backing a single calibration page — the
+/// region-granular escape hatch ADR_0003 promises (REQ_0003): back one
+/// page with your own buffer (e.g. zero-copy onto an existing sim's
+/// state) while every other page stays ruxcp-owned and page switching,
+/// permissions, COPY_CAL_PAGE, the pending-write overlay, and DAQ
+/// sampling all keep working uniformly over it.
+///
+/// Contract: [`Self::read`] and [`Self::write`] are always called with
+/// `offset + slice.len() <= self.len()`. [`crate::SegmentedMemory`]
+/// resolves and bounds-checks every access against the declared segment
+/// length *before* delegating, so both are infallible within those
+/// bounds — an implementor may index its buffer directly. Writes take
+/// `&mut self`; a region shared with a sim thread keeps its own interior
+/// mutability (e.g. an `Arc<Mutex<..>>`). `Send` is required so a
+/// user-backed memory still serves under `SharedSlave`.
+pub trait MemoryRegion: Send {
+    /// The region's length in bytes. It must equal the declared segment
+    /// length; a mismatch is a build-time
+    /// [`LayoutError::RegionLengthMismatch`].
+    fn len(&self) -> usize;
+
+    /// Whether the region is empty (length zero). Zero-length segments
+    /// are rejected at build time, so this is never true for a region
+    /// that reaches [`SegmentedMemory`].
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Reads `buf.len()` bytes starting at byte `offset` within the
+    /// region into `buf`. Called only with `offset + buf.len() <=`
+    /// [`Self::len`].
+    fn read(&self, offset: usize, buf: &mut [u8]);
+
+    /// Writes `data` starting at byte `offset` within the region.
+    /// Called only with `offset + data.len() <=` [`Self::len`], and
+    /// only after the targeted page's permission was checked, so it
+    /// cannot fail.
+    fn write(&mut self, offset: usize, data: &[u8]);
+}
+
+/// Backing storage of one calibration page: a ruxcp-owned contiguous
+/// buffer (the common case) or user-supplied storage behind a
+/// [`MemoryRegion`]. The owned variant is a plain `Vec<u8>` reached by
+/// direct slice access — no dynamic dispatch on the hot read/write/DAQ
+/// path; only user-backed pages pay one virtual call per access.
+enum PageStore {
+    /// ruxcp-owned bytes of the segment's length.
+    Owned(Vec<u8>),
+    /// User storage, one virtual call per access.
+    User(Box<dyn MemoryRegion>),
+}
+
+impl PageStore {
+    /// Reads into `buf` at byte `offset`; the caller guarantees the
+    /// range is within the page.
+    fn read_into(&self, offset: usize, buf: &mut [u8]) {
+        match self {
+            Self::Owned(v) => buf.copy_from_slice(&v[offset..offset + buf.len()]),
+            Self::User(r) => r.read(offset, buf),
+        }
+    }
+
+    /// Writes `data` at byte `offset`; the caller guarantees the range
+    /// is within the page and the page is writable.
+    fn write_from(&mut self, offset: usize, data: &[u8]) {
+        match self {
+            Self::Owned(v) => v[offset..offset + data.len()].copy_from_slice(data),
+            Self::User(r) => r.write(offset, data),
+        }
+    }
+
+    /// The whole page as a fresh buffer — how COPY_CAL_PAGE reads its
+    /// source, through the trait when the source is user-backed.
+    fn to_vec(&self) -> Vec<u8> {
+        match self {
+            Self::Owned(v) => v.clone(),
+            Self::User(r) => {
+                let mut buf = vec![0u8; r.len()];
+                r.read(0, &mut buf);
+                buf
+            }
+        }
+    }
+}
+
+impl core::fmt::Debug for PageStore {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Owned(v) => f.debug_tuple("Owned").field(v).finish(),
+            Self::User(r) => f
+                .debug_struct("User")
+                .field("len", &r.len())
+                .finish_non_exhaustive(),
+        }
+    }
+}
+
 /// Declaration of one page inside a segment: its access permission
 /// and optional initial contents (zero-filled when omitted). Initial
 /// contents must match the segment length exactly.
@@ -52,6 +149,47 @@ impl PageSpec {
     }
 }
 
+/// Declaration of one page for [`SegmentedMemoryBuilder::segment_backed`]:
+/// either a ruxcp-owned page ([`PageSpec`]) or one backed by user
+/// storage through a [`MemoryRegion`]. A single segment may mix both —
+/// e.g. a ruxcp-owned ROM reference page in front of a user-backed RAM
+/// working page.
+///
+/// Unlike [`PageSpec`], this is not `Clone`: a boxed [`MemoryRegion`]
+/// has no general clone, which is why the [`crate::Registry`] path
+/// (which clones page declarations to build both the slave and the A2L)
+/// stays on `PageSpec` and this variant plugs in only through the
+/// builder.
+pub enum PageDecl {
+    /// A ruxcp-owned page.
+    Owned(PageSpec),
+    /// A user-backed page: its access permission and the storage.
+    Backed {
+        /// Access permission of the page.
+        access: PageAccess,
+        /// User storage; its length must equal the segment length.
+        region: Box<dyn MemoryRegion>,
+    },
+}
+
+impl PageDecl {
+    /// A ruxcp-owned page from a [`PageSpec`].
+    pub fn owned(spec: PageSpec) -> Self {
+        Self::Owned(spec)
+    }
+
+    /// A page backed by user storage with the given access permission.
+    pub fn backed(access: PageAccess, region: Box<dyn MemoryRegion>) -> Self {
+        Self::Backed { access, region }
+    }
+}
+
+impl From<PageSpec> for PageDecl {
+    fn from(spec: PageSpec) -> Self {
+        Self::Owned(spec)
+    }
+}
+
 /// A segment declaration is invalid; nothing is built.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LayoutError {
@@ -67,6 +205,9 @@ pub enum LayoutError {
     NoPages { segment: u8 },
     /// A page's initial contents don't match the segment length.
     PageContentsLengthMismatch { segment: u8, page: usize },
+    /// A user-backed page's [`MemoryRegion`] length doesn't match the
+    /// segment length.
+    RegionLengthMismatch { segment: u8, page: usize },
 }
 
 impl core::fmt::Display for LayoutError {
@@ -90,18 +231,22 @@ impl core::fmt::Display for LayoutError {
                 f,
                 "segment {segment} page {page}: initial contents don't match the segment length"
             ),
+            Self::RegionLengthMismatch { segment, page } => write!(
+                f,
+                "segment {segment} page {page}: user region length doesn't match the segment length"
+            ),
         }
     }
 }
 
 impl core::error::Error for LayoutError {}
 
-/// One calibration page: a ruxcp-owned buffer of the segment's length
-/// with its access permission.
+/// One calibration page: its access permission and backing storage
+/// (ruxcp-owned or user-supplied — see [`PageStore`]).
 #[derive(Debug)]
 struct Page {
     access: PageAccess,
-    data: Vec<u8>,
+    store: PageStore,
 }
 
 /// One ASAM segment: an address container with N pages and one
@@ -172,8 +317,7 @@ impl SegmentedMemory {
     /// Reads through the active page of the given accessor.
     fn read_via(&self, accessor: Accessor, addr: u32, buf: &mut [u8]) -> Result<(), OutOfRange> {
         let (i, offset) = self.resolve(addr, buf.len())?;
-        let data = &self.segments[i].active_page(accessor).data;
-        buf.copy_from_slice(&data[offset..offset + buf.len()]);
+        self.segments[i].active_page(accessor).store.read_into(offset, buf);
         Ok(())
     }
 
@@ -224,7 +368,7 @@ impl Memory for SegmentedMemory {
         if page.access == PageAccess::ReadOnly {
             return Err(WriteError::WriteProtected);
         }
-        page.data[offset..offset + data.len()].copy_from_slice(data);
+        page.store.write_from(offset, data);
         Ok(())
     }
 
@@ -255,7 +399,7 @@ impl Memory for SegmentedMemory {
         if page.access == PageAccess::ReadOnly {
             return Err(WriteError::WriteProtected);
         }
-        page.data[offset..offset + data.len()].copy_from_slice(data);
+        page.store.write_from(offset, data);
         Ok(())
     }
 
@@ -302,8 +446,8 @@ impl Memory for SegmentedMemory {
             .pages
             .get(usize::from(src_page))
             .ok_or(PageError::PageNotValid)?
-            .data
-            .clone();
+            .store
+            .to_vec();
         let dst_seg = self.segment_mut(dst_segment)?;
         // All pages of one segment are length-equal by construction;
         // across segments only equal-length pairs form a valid copy.
@@ -317,7 +461,7 @@ impl Memory for SegmentedMemory {
         if dst.access == PageAccess::ReadOnly {
             return Err(PageError::WriteProtected);
         }
-        dst.data.copy_from_slice(&data);
+        dst.store.write_from(0, &data);
         Ok(())
     }
 
@@ -341,7 +485,7 @@ struct SegmentSpec {
     number: u8,
     base: u32,
     length: u32,
-    pages: Vec<PageSpec>,
+    pages: Vec<PageDecl>,
 }
 
 /// Collects segment declarations and validates them into a
@@ -354,7 +498,27 @@ impl SegmentedMemoryBuilder {
     /// Declares one segment: its ASAM segment number, base address and
     /// length in the virtual address space, and its pages (the first
     /// declared page starts active).
-    pub fn segment(mut self, number: u8, base: u32, length: u32, pages: Vec<PageSpec>) -> Self {
+    pub fn segment(self, number: u8, base: u32, length: u32, pages: Vec<PageSpec>) -> Self {
+        self.segment_backed(
+            number,
+            base,
+            length,
+            pages.into_iter().map(PageDecl::Owned).collect(),
+        )
+    }
+
+    /// Declares one segment whose pages may mix ruxcp-owned and
+    /// user-backed storage ([`PageDecl`]) — the region-granular escape
+    /// hatch of ADR_0003. Same layout validation as [`Self::segment`],
+    /// plus each user-backed page's [`MemoryRegion`] length must equal
+    /// the segment length ([`LayoutError::RegionLengthMismatch`]).
+    pub fn segment_backed(
+        mut self,
+        number: u8,
+        base: u32,
+        length: u32,
+        pages: Vec<PageDecl>,
+    ) -> Self {
         self.specs.push(SegmentSpec {
             number,
             base,
@@ -366,7 +530,9 @@ impl SegmentedMemoryBuilder {
 
     /// Validates the declared layout and builds the memory.
     pub fn build(self) -> Result<SegmentedMemory, LayoutError> {
-        let mut segments = Vec::with_capacity(self.specs.len());
+        // Segment-level validation over references first: it needs
+        // pairwise access to every declaration (duplicate numbers,
+        // overlapping ranges), and all it reads is Copy metadata.
         for (i, spec) in self.specs.iter().enumerate() {
             if spec.length == 0 {
                 return Err(LayoutError::ZeroLength {
@@ -396,22 +562,38 @@ impl SegmentedMemoryBuilder {
                     });
                 }
             }
+        }
+        // Construction pass consumes the declarations so user-backed
+        // regions move (rather than clone) into their pages.
+        let mut segments = Vec::with_capacity(self.specs.len());
+        for spec in self.specs {
             let mut pages = Vec::with_capacity(spec.pages.len());
-            for (p, page) in spec.pages.iter().enumerate() {
-                let data = match &page.contents {
-                    Some(contents) if contents.len() as u64 != u64::from(spec.length) => {
-                        return Err(LayoutError::PageContentsLengthMismatch {
-                            segment: spec.number,
-                            page: p,
-                        });
+            for (p, page) in spec.pages.into_iter().enumerate() {
+                let (access, store) = match page {
+                    PageDecl::Owned(PageSpec { access, contents }) => {
+                        let data = match contents {
+                            Some(contents) if contents.len() as u64 != u64::from(spec.length) => {
+                                return Err(LayoutError::PageContentsLengthMismatch {
+                                    segment: spec.number,
+                                    page: p,
+                                });
+                            }
+                            Some(contents) => contents,
+                            None => vec![0u8; spec.length as usize],
+                        };
+                        (access, PageStore::Owned(data))
                     }
-                    Some(contents) => contents.clone(),
-                    None => vec![0u8; spec.length as usize],
+                    PageDecl::Backed { access, region } => {
+                        if region.len() as u64 != u64::from(spec.length) {
+                            return Err(LayoutError::RegionLengthMismatch {
+                                segment: spec.number,
+                                page: p,
+                            });
+                        }
+                        (access, PageStore::User(region))
+                    }
                 };
-                pages.push(Page {
-                    access: page.access,
-                    data,
-                });
+                pages.push(Page { access, store });
             }
             segments.push(Segment {
                 number: spec.number,

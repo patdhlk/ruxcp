@@ -18,7 +18,10 @@ pub use registry::{
     Conversion, EntryInfo, EntryOptions, Handle, Registry, RegistryError, Scalar, SegmentDecl,
     XcpValue,
 };
-pub use segmented::{LayoutError, PageAccess, PageSpec, SegmentedMemory, SegmentedMemoryBuilder};
+pub use segmented::{
+    LayoutError, MemoryRegion, PageAccess, PageDecl, PageSpec, SegmentedMemory,
+    SegmentedMemoryBuilder,
+};
 pub use slave::{
     MAX_CTO, MAX_DTO, PENDING_WRITE_CAPACITY, PROTOCOL_LAYER_VERSION, Slave,
     TRANSPORT_LAYER_VERSION,
