@@ -138,7 +138,7 @@ Issues
 
 .. issue:: Region-granular user-backed memory (the ADR_0003 escape hatch)
    :id: ISSUE_0009
-   :status: in-progress
+   :status: done
    :kind: improvement
    :links: ADR_0003, REQ_0003
 
