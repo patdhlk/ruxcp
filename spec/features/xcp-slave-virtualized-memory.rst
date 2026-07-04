@@ -42,7 +42,7 @@ XCP slave with virtualized memory
 
 .. req:: Serve XCP over Ethernet via UDP
    :id: REQ_0001
-   :status: draft
+   :status: implemented
    :satisfies: FEAT_0001
 
    The slave shall serve XCP over Ethernet via UDP using XCPonEth
@@ -51,7 +51,7 @@ XCP slave with virtualized memory
 
 .. req:: Serve XCP over Ethernet via TCP
    :id: REQ_0002
-   :status: draft
+   :status: implemented
    :satisfies: FEAT_0001
 
    The slave shall serve XCP over Ethernet via TCP, reframing the byte
@@ -59,7 +59,7 @@ XCP slave with virtualized memory
 
 .. req:: Virtual memory is organized as ASAM segments and pages
    :id: REQ_0003
-   :status: draft
+   :status: implemented
    :satisfies: FEAT_0001
 
    The slave shall organize its virtual address space as ASAM segments
@@ -69,7 +69,7 @@ XCP slave with virtualized memory
 
 .. req:: Independent ECU-access and XCP-access page selection
    :id: REQ_0004
-   :status: draft
+   :status: implemented
    :satisfies: FEAT_0001
 
    Each calibration segment shall track independent ECU-access and
@@ -79,7 +79,7 @@ XCP slave with virtualized memory
 
 .. req:: DAQ sampling executes on the vECU thread at event trigger
    :id: REQ_0005
-   :status: draft
+   :status: implemented
    :satisfies: FEAT_0001
 
    DAQ list sampling shall execute synchronously on the vECU's thread
@@ -88,7 +88,7 @@ XCP slave with virtualized memory
 
 .. req:: Calibration writes apply atomically at vECU sync points
    :id: REQ_0006
-   :status: draft
+   :status: implemented
    :satisfies: FEAT_0001
 
    Memory writes received via XCP shall be queued and applied atomically
@@ -97,7 +97,7 @@ XCP slave with virtualized memory
 
 .. req:: Dynamic DAQ list allocation
    :id: REQ_0007
-   :status: draft
+   :status: implemented
    :satisfies: FEAT_0001
 
    The slave shall support dynamic DAQ list configuration via
@@ -105,7 +105,7 @@ XCP slave with virtualized memory
 
 .. req:: DAQ data is stamped with vECU-supplied simulation time
    :id: REQ_0008
-   :status: draft
+   :status: implemented
    :satisfies: FEAT_0001
 
    DAQ timestamps and ``GET_DAQ_CLOCK`` responses shall report the
@@ -114,7 +114,7 @@ XCP slave with virtualized memory
 
 .. req:: Generate an A2L from registered bindings
    :id: REQ_0009
-   :status: draft
+   :status: implemented
    :satisfies: FEAT_0001
 
    ruxcp shall generate an A2L file describing the registered
@@ -124,7 +124,7 @@ XCP slave with virtualized memory
 
 .. req:: Consume an existing A2L for address layout
    :id: REQ_0010
-   :status: draft
+   :status: implemented
    :satisfies: FEAT_0001
 
    ruxcp shall parse an existing A2L file and lay out its virtual
