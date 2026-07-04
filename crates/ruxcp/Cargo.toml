@@ -2,6 +2,8 @@
 name = "ruxcp"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+repository.workspace = true
 
 [dependencies]
 ruxcp-core = { path = "../ruxcp-core" }

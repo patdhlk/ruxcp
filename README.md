@@ -151,3 +151,15 @@ requirement to issue to code:
 - `make serve` — live preview on port 8000
 - `make strict` — the strict gate (`pds check`); every spec change must pass
 - `make needs` — fresh `spec/_build/needs/needs.json` for querying
+
+## License
+
+Licensed under either of
+
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
+- MIT license ([LICENSE-MIT](LICENSE-MIT))
+
+at your option. Unless you explicitly state otherwise, any contribution
+intentionally submitted for inclusion in the work by you, as defined in
+the Apache-2.0 license, shall be dual licensed as above, without any
+additional terms or conditions.

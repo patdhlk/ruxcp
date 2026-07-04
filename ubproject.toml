@@ -85,7 +85,7 @@ outgoing = "verifies"
 [tool.patdhlk-skills]
 issue_backend = "sphinx-needs"
 spec_dir = "spec"
-builder = "sphinx-build"  # repo will be open sourced — flip to "ubc" once the OSS LICENSE lands and ubc's open-source detection kicks in (ADR_0006)
+builder = "ubc"  # OSS LICENSE landed (MIT OR Apache-2.0); ubc's open-source detection is active (ADR_0006)
 issue_doc = "spec/issues/index.rst"
 features_dir = "spec/features"
 decisions_doc = "spec/architecture/index.rst"
