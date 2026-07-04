@@ -317,7 +317,10 @@ impl SegmentedMemory {
     /// Reads through the active page of the given accessor.
     fn read_via(&self, accessor: Accessor, addr: u32, buf: &mut [u8]) -> Result<(), OutOfRange> {
         let (i, offset) = self.resolve(addr, buf.len())?;
-        self.segments[i].active_page(accessor).store.read_into(offset, buf);
+        self.segments[i]
+            .active_page(accessor)
+            .store
+            .read_into(offset, buf);
         Ok(())
     }
 

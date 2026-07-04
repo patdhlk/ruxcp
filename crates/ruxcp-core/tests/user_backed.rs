@@ -53,7 +53,10 @@ fn reads_and_writes_route_through_a_user_backed_page() {
             0,
             0x1000,
             4,
-            vec![PageDecl::backed(PageAccess::ReadWrite, Box::new(region.clone()))],
+            vec![PageDecl::backed(
+                PageAccess::ReadWrite,
+                Box::new(region.clone()),
+            )],
         )
         .build()
         .expect("valid layout");
@@ -78,7 +81,10 @@ fn a_read_only_user_backed_page_rejects_writes_and_touches_nothing() {
             0,
             0x1000,
             4,
-            vec![PageDecl::backed(PageAccess::ReadOnly, Box::new(region.clone()))],
+            vec![PageDecl::backed(
+                PageAccess::ReadOnly,
+                Box::new(region.clone()),
+            )],
         )
         .build()
         .unwrap();
@@ -102,7 +108,13 @@ fn a_user_region_of_the_wrong_length_is_a_layout_error() {
         )
         .build()
         .unwrap_err();
-    assert_eq!(err, LayoutError::RegionLengthMismatch { segment: 0, page: 0 });
+    assert_eq!(
+        err,
+        LayoutError::RegionLengthMismatch {
+            segment: 0,
+            page: 0
+        }
+    );
 }
 
 #[test]
@@ -291,7 +303,11 @@ fn daq_samples_a_user_backed_page_through_ecu_read() {
     s.handle_command(&[0xDE, 0x01, 0x00, 0x00]); // START_STOP_DAQ_LIST start list 0
 
     // Mutate the user buffer directly (as a sim would), then trigger.
-    working.buf.lock().unwrap().copy_from_slice(&[0xAA, 0xBB, 0xCC, 0xDD]);
+    working
+        .buf
+        .lock()
+        .unwrap()
+        .copy_from_slice(&[0xAA, 0xBB, 0xCC, 0xDD]);
     s.trigger_event(0, 0).unwrap();
 
     // The DTO carries the freshly sampled user bytes (PID 0, no

@@ -58,9 +58,9 @@ pub use a2lgen::{A2lConfig, generate_a2l};
 pub use a2limport::{memory_from_a2l, slave_from_a2l};
 pub use ruxcp_core::{
     Accessor, Conversion, DAQ_QUEUE_CAPACITY, Direction, EntryInfo, EntryOptions, EventChannel,
-    Handle, LayoutError, MAX_CTO, MAX_DTO, Memory, OutOfRange, PENDING_WRITE_CAPACITY, PID_ERR,
-    PID_RES, PageAccess, PageError, PageSpec, Registry, RegistryError, Scalar, SegmentDecl,
-    SegmentInfo, SegmentedMemory, SegmentedMemoryBuilder, Slave, UnknownEvent, WriteError,
-    WriteTarget, XcpValue, cmd, err,
+    Handle, LayoutError, MAX_CTO, MAX_DTO, Memory, MemoryRegion, OutOfRange,
+    PENDING_WRITE_CAPACITY, PID_ERR, PID_RES, PageAccess, PageDecl, PageError, PageSpec, Registry,
+    RegistryError, Scalar, SegmentDecl, SegmentInfo, SegmentedMemory, SegmentedMemoryBuilder,
+    Slave, UnknownEvent, WriteError, WriteTarget, XcpValue, cmd, err,
 };
 pub use ruxcp_transport::{SharedSlave, TcpServer, Transport, UdpServer, frame};
