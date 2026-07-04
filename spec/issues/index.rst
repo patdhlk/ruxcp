@@ -156,7 +156,7 @@ Issues
 
 .. issue:: Interop validation against an off-the-shelf master (pyxcp)
    :id: ISSUE_0010
-   :status: in-progress
+   :status: done
    :kind: improvement
    :links: REQ_0009, REQ_0010
 
