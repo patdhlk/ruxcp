@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use ruxcp_core::{
     Accessor, LayoutError, Memory, MemoryRegion, PageAccess, PageDecl, PageSpec, SegmentedMemory,
-    WriteError,
+    Slave, WriteError,
 };
 
 /// A page buffer the test owns and shares, backed by the user's own
@@ -137,4 +137,95 @@ fn a_ruxcp_owned_and_a_user_backed_page_coexist_in_one_segment() {
     mem.read(0x1000, &mut buf).unwrap();
     assert_eq!(buf, [0x90, 0x91, 0x92, 0x93]);
     assert_eq!(working.snapshot(), vec![0xAA, 0xBB, 0x12, 0x13]);
+}
+
+/// One segment: page 0 the user-backed RAM working page, page 1 the
+/// ruxcp-owned ROM reference page. Returns the shared handle so the
+/// test can watch the user buffer.
+fn user_working_owned_reference(working: SharedRegion) -> SegmentedMemory {
+    SegmentedMemory::builder()
+        .segment_backed(
+            0,
+            0x1000,
+            4,
+            vec![
+                PageDecl::backed(PageAccess::ReadWrite, Box::new(working)),
+                PageDecl::owned(PageSpec::initialized(
+                    PageAccess::ReadOnly,
+                    vec![0x90, 0x91, 0x92, 0x93],
+                )),
+            ],
+        )
+        .build()
+        .unwrap()
+}
+
+#[test]
+fn copy_cal_page_writes_through_the_trait_into_a_user_backed_page() {
+    // COPY_CAL_PAGE reference(page 1) -> working(page 0): the
+    // destination is user-backed, so the bytes land in the user buffer
+    // through MemoryRegion::write.
+    let working = SharedRegion::new(vec![0x10, 0x11, 0x12, 0x13]);
+    let mut s = Slave::new(user_working_owned_reference(working.clone()));
+    s.handle_command(&[0xFF, 0x00]);
+    let resp = s.handle_command(&[0xE4, 0x00, 0x01, 0x00, 0x00]);
+    assert_eq!(resp.as_deref(), Some(&[0xFF][..]));
+    assert_eq!(working.snapshot(), vec![0x90, 0x91, 0x92, 0x93]);
+}
+
+#[test]
+fn copy_cal_page_reads_through_the_trait_from_a_user_backed_page() {
+    // Reference is user-backed and read-only, working is ruxcp-owned.
+    // COPY reference(1) -> working(0) reads the source through
+    // MemoryRegion::read.
+    let reference = SharedRegion::new(vec![0xDE, 0xAD, 0xBE, 0xEF]);
+    let mem = SegmentedMemory::builder()
+        .segment_backed(
+            0,
+            0x1000,
+            4,
+            vec![
+                PageDecl::owned(PageSpec::blank(PageAccess::ReadWrite)),
+                PageDecl::backed(PageAccess::ReadOnly, Box::new(reference)),
+            ],
+        )
+        .build()
+        .unwrap();
+    let mut s = Slave::new(mem);
+    s.handle_command(&[0xFF, 0x00]);
+    let resp = s.handle_command(&[0xE4, 0x00, 0x01, 0x00, 0x00]);
+    assert_eq!(resp.as_deref(), Some(&[0xFF][..]));
+    // UPLOAD the working page (both selectors still on page 0).
+    s.handle_command(&[0xF6, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00]);
+    let resp = s.handle_command(&[0xF5, 0x04]);
+    assert_eq!(resp.as_deref(), Some(&[0xFF, 0xDE, 0xAD, 0xBE, 0xEF][..]));
+}
+
+#[test]
+fn page_switching_over_a_user_backed_page_serves_the_full_command_path() {
+    // SET_CAL_PAGE / GET_CAL_PAGE / UPLOAD across a segment whose
+    // working page is user-backed behave exactly as for owned pages.
+    let working = SharedRegion::new(vec![0x10, 0x11, 0x12, 0x13]);
+    let mut s = Slave::new(user_working_owned_reference(working));
+    s.handle_command(&[0xFF, 0x00]);
+
+    // Default page 0 (user working): UPLOAD reads user bytes.
+    s.handle_command(&[0xF6, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00]);
+    let resp = s.handle_command(&[0xF5, 0x04]);
+    assert_eq!(resp.as_deref(), Some(&[0xFF, 0x10, 0x11, 0x12, 0x13][..]));
+
+    // Switch XCP to page 1 (owned reference); GET_CAL_PAGE reports it.
+    let resp = s.handle_command(&[0xEB, 0x02, 0x00, 0x01]);
+    assert_eq!(resp.as_deref(), Some(&[0xFF][..]));
+    let resp = s.handle_command(&[0xEA, 0x02, 0x00]);
+    assert_eq!(resp.as_deref(), Some(&[0xFF, 0x00, 0x00, 0x01][..]));
+    s.handle_command(&[0xF6, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00]);
+    let resp = s.handle_command(&[0xF5, 0x04]);
+    assert_eq!(resp.as_deref(), Some(&[0xFF, 0x90, 0x91, 0x92, 0x93][..]));
+
+    // Switch back to the user working page.
+    s.handle_command(&[0xEB, 0x02, 0x00, 0x00]);
+    s.handle_command(&[0xF6, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00]);
+    let resp = s.handle_command(&[0xF5, 0x04]);
+    assert_eq!(resp.as_deref(), Some(&[0xFF, 0x10, 0x11, 0x12, 0x13][..]));
 }
