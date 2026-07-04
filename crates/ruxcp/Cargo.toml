@@ -9,7 +9,7 @@ ruxcp-a2l = { path = "../ruxcp-a2l" }
 ruxcp-transport = { path = "../ruxcp-transport" }
 
 [dev-dependencies]
-tokio = { version = "1", features = ["rt", "rt-multi-thread", "net", "macros", "time"] }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "net", "macros", "time", "signal"] }
 
 [lints]
 workspace = true

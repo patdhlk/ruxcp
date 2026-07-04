@@ -127,6 +127,20 @@ cargo test --workspace     # the whole suite
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
+## Interop with a real XCP master
+
+The slave is validated against **pyxcp**, an off-the-shelf third-party
+XCP master, not just the in-repo test masters. `cargo run --example
+vecu` starts a self-contained virtual ECU (a measurement, a
+characteristic on a RAM-over-ROM calibration segment, one DAQ event)
+and writes its A2L; `make interop` builds it and runs
+`interop/test_pyxcp_interop.py`, in which pyxcp connects over UDP using
+only the generated A2L, uploads and calibrates the characteristic, and
+runs a DAQ measurement — proving the A2L is sufficient for a standard
+tool with no manual editing. It is a dedicated target, kept out of
+`cargo test` (it spawns a subprocess, binds a socket, and needs the
+`pyxcp` Python dev dependency).
+
 ## Specification
 
 The living spec (requirements, architecture decisions, glossary, issues)
